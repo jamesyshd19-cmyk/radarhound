@@ -25,6 +25,8 @@ Useful flags:
 
 - `--scope latest`: only what changed since the last review (use after a fix)
 - `--mode scout`: material findings only
+- `--pr N`: review GitHub pull request N. Add `--post` only when the user asks
+  to post the review on the pull request.
 - `--mr N`: review GitLab merge request N
 - `--dry-run`: show what would be reviewed, write nothing
 

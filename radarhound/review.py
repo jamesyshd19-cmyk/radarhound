@@ -729,6 +729,58 @@ def _resolve_mr_scope(root, base_sha, head_sha, source_branch, full,
     )
 
 
+def _fetch_gitlab_mr(cfg, mr, client):
+    """Read GitLab MR ``mr``; exit 2 on a bad number or missing refs.
+
+    Returns (number, mr data, diff_refs, base sha, head sha, source
+    branch, client).
+    """
+    from . import gitlab as gitlab_mod
+
+    try:
+        mr_number = int(mr)
+    except (TypeError, ValueError):
+        print(
+            "radarhound: bad MR number: %r" % (mr,),
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if client is None:
+        client = gitlab_mod.GlabClient()
+    project = gitlab_mod._project_or_exit(cfg)
+    mr_data = gitlab_mod.fetch_mr(client, project, mr_number)
+    diff_refs = mr_data.get("diff_refs") or {}
+    base_sha = diff_refs.get("base_sha") or ""
+    head_sha = diff_refs.get("head_sha") or ""
+    if not base_sha or not head_sha:
+        print(
+            "radarhound: MR !%d has no diff_refs; "
+            "fetch the MR branch first" % mr_number,
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return (mr_number, mr_data, diff_refs, base_sha, head_sha,
+            mr_data.get("source_branch") or "", client)
+
+
+def _post_pr_review(client, repo, number, payload, head_sha):
+    """Post or update the PR comment. Returns (url, error); never raises."""
+    from . import github as github_mod
+
+    try:
+        url, updated = github_mod.post_review(
+            client, repo, number,
+            github_mod.comment_body(payload, repo, head_sha))
+    except github_mod.GhError as exc:
+        print("radarhound: the review is saved, but posting it to pull "
+              "request #%d failed: %s" % (number, exc), file=sys.stderr)
+        return None, str(exc)
+    print("radarhound: %s the review comment on pull request #%d: %s"
+          % ("updated" if updated else "posted", number, url or ""),
+          file=sys.stderr)
+    return url, None
+
+
 def _check_head_present(root, head_sha):
     """Exit 2 unless ``head_sha`` exists locally (no fetch)."""
     from . import gitutil
@@ -1427,14 +1479,17 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                      mr=None, post=False, client=None, title=None,
                      description_file=None, context=None, hunt_mode=None,
                      no_fetch=False, branch=None, scope_choice=None,
-                     pre_existing=None, report_mode=None, again=False):
+                     pre_existing=None, report_mode=None, again=False,
+                     pr=None):
     """Run the review flow. Returns an info dict.
 
     ``engines`` optionally injects ``{name: engine}`` instances (tests);
     names not injected are built from config. ``memory_dir`` is the
     global ``--memory-dir`` (lessons/feedback/learned memory). ``mr``
     is a GitLab MR number (``--mr``); ``post`` prints the ``--post``
-    dry-run glab calls. ``client`` injects a GlabClient (tests).
+    dry-run glab calls. ``pr`` is a GitHub pull request number
+    (``--pr``); with ``post`` the review is posted as one PR comment.
+    ``client`` injects a GlabClient or GhClient (tests).
     ``title``/``description_file`` supply local MR context (B4);
     ``context`` directly supplies ``{"title", "description"}``.
     """
@@ -1485,15 +1540,23 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             file=sys.stderr,
         )
         raise SystemExit(2)
-    if post and mr is None:
+    if post and mr is None and pr is None:
         print(
-            "radarhound: --post needs --mr",
+            "radarhound: --post needs --pr (GitHub) or --mr (GitLab)",
             file=sys.stderr,
         )
         raise SystemExit(2)
-    if mr is not None and (base is not None or head is not None):
+    if mr is not None and pr is not None:
         print(
-            "radarhound: --mr conflicts with --base/--head",
+            "radarhound: --mr and --pr cannot be used together",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if (mr is not None or pr is not None) and (
+            base is not None or head is not None):
+        print(
+            "radarhound: --%s conflicts with --base/--head"
+            % ("mr" if mr is not None else "pr"),
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -1512,33 +1575,35 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
     mr_number = None
     mr_branch = None
     diff_refs = None
-    if mr is not None:
-        from . import gitlab as gitlab_mod
+    pr_number = None
+    pr_repo = None
+    if pr is not None:
+        from . import github as github_mod
 
         try:
-            mr_number = int(mr)
+            pr_number = int(str(pr).lstrip("#"))
         except (TypeError, ValueError):
             print(
-                "radarhound: bad MR number: %r" % (mr,),
+                "radarhound: bad pull request number: %r" % (pr,),
                 file=sys.stderr,
             )
             raise SystemExit(2)
         if client is None:
-            client = gitlab_mod.GlabClient()
-        project = gitlab_mod._project_or_exit(cfg)
-        mr_data = gitlab_mod.fetch_mr(client, project, mr_number)
-        diff_refs = mr_data.get("diff_refs") or {}
-        base_sha = diff_refs.get("base_sha") or ""
-        start_sha = diff_refs.get("start_sha") or ""
-        head_sha = diff_refs.get("head_sha") or ""
-        mr_branch = mr_data.get("source_branch") or ""
-        if not base_sha or not head_sha:
-            print(
-                "radarhound: MR !%d has no diff_refs; "
-                "fetch the MR branch first" % mr_number,
-                file=sys.stderr,
-            )
+            client = github_mod.GhClient()
+        pr_repo = github_mod.repo_or_exit(root, cfg)
+        try:
+            (base_sha, head_sha, mr_branch, _pr_title,
+             _pr_body) = github_mod.resolve_pr(
+                 root, client, pr_repo, pr_number,
+                 fetch=not (no_fetch or dry_run))
+        except github_mod.GhError as exc:
+            print("radarhound: %s" % exc, file=sys.stderr)
             raise SystemExit(2)
+        mr_data = {"title": _pr_title, "description": _pr_body}
+    if mr is not None or pr is not None:
+        if mr is not None:
+            (mr_number, mr_data, diff_refs, base_sha, head_sha,
+             mr_branch, client) = _fetch_gitlab_mr(cfg, mr, client)
         _check_head_present(root, head_sha)
         if _scope_choice_str == "mr":
             _mr_full = True
@@ -1559,10 +1624,13 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                 _latest_state_error(mr_branch)
             _mr_full = False
         else:
-            _mr_full = full
+            # The PR comment replaces the earlier one, so a posted review
+            # covers the whole pull request unless --scope latest is asked.
+            _mr_full = full or (pr is not None and post)
         scope = _resolve_mr_scope(
             root, base_sha, head_sha, mr_branch, _mr_full, state)
-        head_ref = mr_branch or head_sha
+        # A PR's key is not a ref (github:owner/name#N); use the sha.
+        head_ref = head_sha if pr is not None else (mr_branch or head_sha)
     else:
         _base_for_fetch = (
             base if base is not None
@@ -1641,7 +1709,11 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                 _dup_match_path = _dup_path
                 break
         if _dup_match is not None:
-            if post:
+            _dup_posted, _dup_post_error = None, None
+            if post and pr_number is not None:
+                _dup_posted, _dup_post_error = _post_pr_review(
+                    client, pr_repo, pr_number, _dup_match, scope.head_sha)
+            elif post:
                 print("radarhound: --post ignored: nothing new to post",
                       file=sys.stderr)
             try:
@@ -1664,6 +1736,9 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                 "already_reviewed": True,
                 "status": "reviewed",
                 "failed_calls": 0,
+                "pr": pr_number,
+                "posted_url": _dup_posted,
+                "post_error": _dup_post_error,
             }
 
     try:
@@ -1676,7 +1751,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
     if context is not None:
         review_context = _build_review_context(
             (context or {}).get("title"), (context or {}).get("description"))
-    elif mr is not None:
+    elif mr is not None or pr is not None:
         mr_title_text = mr_data.get("title") or ""
         mr_desc_text = mr_data.get("description") or ""
         if title is not None:
@@ -2125,7 +2200,12 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
     state[state_key] = scope.head_sha
     _write_state(state_file, state)
 
-    if post:
+    posted_url = None
+    post_error = None
+    if post and pr_number is not None:
+        posted_url, post_error = _post_pr_review(
+            client, pr_repo, pr_number, payload, scope.head_sha)
+    elif post:
         _print_post_dry_run(
             root, cfg, mr_number, diff_refs, payload, chunks, scope)
     def _call_failed(record):
@@ -2175,6 +2255,9 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         "calls": calls,
         "budget_hit": budget_hit,
         "mr": mr_number,
+        "pr": pr_number,
+        "posted_url": posted_url,
+        "post_error": post_error,
         "diff_refs": diff_refs,
         "failed_calls": failed_calls,
         "context": review_context,
@@ -2196,7 +2279,7 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
                client=None, title=None, description_file=None,
                context=None, hunt_mode=None, no_fetch=False,
                branch=None, scope_choice=None, pre_existing=None,
-               report_mode=None, again=False):
+               report_mode=None, again=False, pr=None):
     """Run the review flow, one at a time per repo (B33).
 
     Takes ``.radarhound/review.lock`` unless ``dry_run`` is set;
@@ -2212,7 +2295,7 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
             context=context, hunt_mode=hunt_mode, no_fetch=no_fetch,
             branch=branch, scope_choice=scope_choice,
             pre_existing=pre_existing, report_mode=report_mode,
-            again=again)
+            again=again, pr=pr)
     from . import config as config_mod
     from . import project as project_mod
 
@@ -2328,7 +2411,7 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
             context=context, hunt_mode=hunt_mode, no_fetch=no_fetch,
             branch=branch, scope_choice=scope_choice,
             pre_existing=pre_existing, report_mode=report_mode,
-            again=again)
+            again=again, pr=pr)
     finally:
         try:
             current, ok = _read_review_lock_info(lock_path)

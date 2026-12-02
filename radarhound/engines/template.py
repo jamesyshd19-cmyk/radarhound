@@ -594,7 +594,7 @@ class TemplateEngine:
                 rc = proc.returncode
             except subprocess.TimeoutExpired:
                 self._kill_tree(proc)
-                stdout, stderr = proc.communicate()
+                stdout, stderr = self._drain_after_kill(proc)
                 rc = 124
         finally:
             seconds = time.monotonic() - started
@@ -604,6 +604,29 @@ class TemplateEngine:
         return EngineResult(
             text=text, seconds=seconds, rc=rc, stderr_tail=err_tail,
             usage=usage)
+
+    #: Seconds to wait for a killed engine's output pipes to close.
+    KILL_DRAIN_S = 15
+
+    @classmethod
+    def _drain_after_kill(cls, proc, wait_s=None):
+        """Read what a killed engine left, without waiting forever.
+
+        A child that escaped the tree kill can hold the output pipes open
+        for hours (seen on Windows: a 25-minute timeout that returned
+        after 2.5 hours). After ``wait_s`` the output is dropped; the call
+        is a timeout either way.
+        """
+        wait_s = cls.KILL_DRAIN_S if wait_s is None else wait_s
+        try:
+            return proc.communicate(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            pass
+        # Do not close the pipes: on Windows a close blocks until the
+        # reader thread's pending read ends, which is the wait to avoid.
+        # The reader threads are daemons and end when the child exits.
+        return b"", (b"radarhound: the engine was killed at its timeout, but "
+                     b"a child process kept its output open; output dropped")
 
     @staticmethod
     def _kill_tree(proc):

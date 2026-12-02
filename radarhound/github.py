@@ -1,0 +1,308 @@
+"""GitHub pull requests: ``rh review --pr N`` and ``--post``.
+
+Reads the pull request through :class:`GhClient` (``gh api`` with
+retries; tests inject a fake client). The review range is the merge base
+of the PR's base and head commits up to the head, the same range GitHub
+shows in "Files changed". A head commit that is not in the local clone is
+fetched from ``origin`` as ``pull/<n>/head``.
+
+``--post`` writes one comment on the pull request. A later ``--post`` on
+the same PR edits that comment instead of adding another; the comment is
+found by its marker.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+
+COMMENT_MARKER = "<!-- radarhound review -->"
+_MAX_COMMENT_CHARS = 60000  # GitHub's limit is 65536
+
+
+class GhError(Exception):
+    """A ``gh api`` call failed."""
+
+
+class GhClient:
+    """Run ``gh api`` and parse the JSON. Three tries with backoff."""
+
+    def api(self, path, method="GET", fields=None):
+        args = ["gh", "api", path]
+        if method != "GET":
+            args[2:2] = ["-X", method]
+        stdin = None
+        if fields is not None:
+            args += ["--input", "-"]
+            stdin = json.dumps(fields)
+        last_error = None
+        for attempt in range(1, 4):
+            try:
+                completed = subprocess.run(
+                    args, input=stdin, capture_output=True, text=True,
+                    encoding="utf-8")
+            except FileNotFoundError as exc:
+                raise GhError(
+                    "gh is not installed (https://cli.github.com): %s" % exc)
+            except OSError as exc:
+                raise GhError("gh could not be started: %s" % exc)
+            if completed.returncode == 0:
+                try:
+                    return json.loads(completed.stdout or "null")
+                except ValueError as exc:
+                    raise GhError("bad JSON from gh api %s: %s" % (path, exc))
+            last_error = (completed.stderr or "").strip() or (
+                "exit %d" % completed.returncode)
+            if method != "GET" or "404" in last_error or "401" in last_error:
+                break
+            if attempt < 3:
+                time.sleep(2 * attempt)
+        raise GhError("gh api %s failed: %s" % (path, last_error))
+
+
+def repo_or_exit(root, cfg):
+    """``owner/name``: config ``github_repo``, else the origin remote."""
+    configured = (getattr(cfg, "github_repo", "") or "").strip()
+    if configured:
+        return configured
+    from . import discover
+
+    host = discover._scan_host(root, [])
+    if host.get("kind") == "github" and host.get("project"):
+        return host["project"]
+    print(
+        "radarhound: origin is not a GitHub repository; set github_repo "
+        "(owner/name) in .radarhound/config.toml",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
+def fetch_pr(client, repo, number):
+    data = client.api("repos/%s/pulls/%d" % (repo, number))
+    return data if isinstance(data, dict) else {}
+
+
+def _has_commit(root, sha):
+    from . import gitutil
+
+    try:
+        gitutil.run(["cat-file", "-e", "%s^{commit}" % sha], cwd=str(root))
+        return True
+    except gitutil.GitError:
+        return False
+
+
+def _fetch_source(root, repo):
+    """``origin`` when it is ``repo``, else the repo's GitHub URL.
+
+    With ``github_repo`` naming the upstream and ``origin`` a fork, the
+    fork has no ``pull/N/head`` refs for upstream pull requests.
+    """
+    from . import discover
+
+    host = discover._scan_host(root, [])
+    if (host.get("kind") == "github"
+            and str(host.get("project") or "").lower() == repo.lower()):
+        return "origin"
+    return "https://github.com/%s.git" % repo
+
+
+def ensure_commits(root, number, base_sha, head_sha, repo=None, fetch=True):
+    """Fetch the PR's head (and base) when they are missing locally.
+
+    With ``fetch`` off (``--no-fetch``, ``--dry-run``) nothing is fetched
+    and a missing commit exits 2.
+    """
+    from . import gitutil
+
+    wanted = [sha for sha in (head_sha, base_sha) if not _has_commit(root, sha)]
+    if not wanted:
+        return
+    if not fetch:
+        print("radarhound: commit %s of pull request #%d is not in the local "
+              "repo, and fetching is off (--no-fetch or --dry-run); fetch it "
+              "with: git fetch origin pull/%d/head" % (wanted[0], number, number),
+              file=sys.stderr)
+        raise SystemExit(2)
+    source = _fetch_source(root, repo) if repo else "origin"
+    refspecs = ["pull/%d/head" % number] + [
+        sha for sha in wanted if sha == base_sha]
+    try:
+        gitutil.run(["fetch", "--quiet", "--no-tags", source] + refspecs,
+                    cwd=str(root))
+    except gitutil.GitError as exc:
+        print("radarhound: could not fetch pull request #%d from %s: %s"
+              % (number, source, exc), file=sys.stderr)
+        raise SystemExit(2)
+    for sha in wanted:
+        if not _has_commit(root, sha):
+            print("radarhound: commit %s of pull request #%d is not on %s; the "
+                  "pull request probably changed (a force-push) while it was "
+                  "read. Run the review again." % (sha, number, source),
+                  file=sys.stderr)
+            raise SystemExit(2)
+
+
+def state_key(repo, number):
+    """The state.json key of a pull request: never a plain branch name.
+
+    A fork's head branch is often ``main`` or ``patch-1``; keyed by that,
+    a PR review and a local review of ``main`` would share one entry.
+    """
+    return "github:%s#%d" % (repo.lower(), number)
+
+
+def resolve_pr(root, client, repo, number, fetch=True):
+    """Return (merge-base sha, head sha, state key, title, body)."""
+    from . import gitutil
+
+    data = fetch_pr(client, repo, number)
+    head = data.get("head") or {}
+    base = data.get("base") or {}
+    head_sha = head.get("sha") or ""
+    base_tip = base.get("sha") or ""
+    if not head_sha or not base_tip:
+        print("radarhound: pull request #%d not found in %s" % (number, repo),
+              file=sys.stderr)
+        raise SystemExit(2)
+    ensure_commits(root, number, base_tip, head_sha, repo=repo, fetch=fetch)
+    merge_base = gitutil.run(["merge-base", base_tip, head_sha],
+                             cwd=str(root)).strip()
+    return (merge_base, head_sha, state_key(repo, number),
+            data.get("title") or "", data.get("body") or "")
+
+
+def _location(finding):
+    path = finding.get("file", "")
+    start = finding.get("line_start")
+    end = finding.get("line_end")
+    if start and end and end != start:
+        return "%s:%s-%s" % (path, start, end)
+    if start:
+        return "%s:%s" % (path, start)
+    return path
+
+
+def comment_body(payload, repo=None, head_sha=None):
+    """The PR comment: a summary line, then one block per finding."""
+    findings = list(payload.get("findings") or [])
+    status = payload.get("status") or "reviewed"
+    lines = [COMMENT_MARKER, "## Radarhound review", ""]
+    rng = payload.get("range") or ""
+    if not findings:
+        lines.append("No findings in `%s`." % rng)
+    else:
+        counts = {}
+        for finding in findings:
+            sev = finding.get("severity") or "Minor"
+            counts[sev] = counts.get(sev, 0) + 1
+        order = ["Critical", "Major", "Minor", "Trivial", "Nitpick"]
+        summary = ", ".join(
+            "%d %s" % (counts[sev], sev) for sev in order if sev in counts)
+        lines.append("%d finding%s in `%s`: %s." % (
+            len(findings), "" if len(findings) == 1 else "s", rng, summary))
+    if payload.get("scope_choice") == "latest":
+        lines.append("")
+        lines.append("Only the commits since the last review were checked "
+                     "(`--scope latest`).")
+    if status != "reviewed":
+        lines.append("")
+        lines.append("**This review is incomplete** (%s); some code was not "
+                     "checked." % status)
+    blocks = []
+    for finding in findings:
+        location = _location(finding)
+        if repo and head_sha and finding.get("file") and finding.get("line_start"):
+            anchor = "#L%s" % finding.get("line_start")
+            if finding.get("line_end") and finding.get("line_end") != finding.get("line_start"):
+                anchor += "-L%s" % finding.get("line_end")
+            location = "[`%s`](https://github.com/%s/blob/%s/%s%s)" % (
+                location, repo, head_sha, finding.get("file"), anchor)
+        else:
+            location = "`%s`" % location
+        block = ["", "### %s: %s" % (finding.get("severity", ""),
+                                      finding.get("title", "")),
+                 location, "", str(finding.get("body", "")).strip()]
+        if finding.get("trigger"):
+            block += ["", "**Trigger:** %s" % str(finding["trigger"]).strip()]
+        block.append("<!-- radarhound fp=%s -->" % finding.get("fp", ""))
+        blocks.append("\n".join(block))
+    footer = "\n".join(["", "---",
+                        "<sub>[Radarhound](https://github.com/radarhound/radarhound) "
+                        "review %s</sub>" % payload.get("id", "")]) + "\n"
+    cut_note = ("\n\n*%d more finding%s did not fit in a GitHub comment; the "
+                "full report is %s.md on the reviewer's machine.*")
+    body = "\n".join(lines)
+    reserve = len(footer) + len(cut_note) + 40
+    for index, block in enumerate(blocks):
+        # Whole findings only: a cut never lands inside one.
+        if len(body) + 1 + len(block) > _MAX_COMMENT_CHARS - reserve:
+            left = len(blocks) - index
+            body += cut_note % (left, "" if left == 1 else "s",
+                                payload.get("id", ""))
+            break
+        body += "\n" + block
+    return body + footer
+
+
+def _viewer(client):
+    """The login ``gh`` is signed in as."""
+    data = client.api("user")
+    login = (data or {}).get("login") if isinstance(data, dict) else None
+    if not login:
+        raise GhError("could not read the signed-in GitHub user (gh auth status)")
+    return login
+
+
+def _find_own_comment(client, repo, number):
+    """The signed-in user's Radarhound comment on the PR, if any.
+
+    A comment by anyone else is never edited, even when it carries the
+    marker (someone may have quoted it).
+    """
+    login = _viewer(client).lower()
+    page = 1
+    while page <= 20:
+        items = client.api("repos/%s/issues/%d/comments?per_page=100&page=%d"
+                           % (repo, number, page))
+        if not isinstance(items, list):
+            return None
+        for item in items:
+            if (isinstance(item, dict)
+                    and COMMENT_MARKER in str(item.get("body") or "")
+                    and str((item.get("user") or {}).get("login") or "").lower()
+                    == login):
+                return item
+        if len(items) < 100:
+            return None
+        page += 1
+    return None
+
+
+def post_review(client, repo, number, body):
+    """Create or update the Radarhound comment. Returns (url, updated)."""
+    existing = _find_own_comment(client, repo, number)
+    if existing and existing.get("id"):
+        data = client.api("repos/%s/issues/comments/%s" % (repo, existing["id"]),
+                          method="PATCH", fields={"body": body})
+        return (data or {}).get("html_url") or existing.get("html_url"), True
+    data = client.api("repos/%s/issues/%d/comments" % (repo, number),
+                      method="POST", fields={"body": body})
+    return (data or {}).get("html_url"), False
+
+
+__all__ = [
+    "COMMENT_MARKER",
+    "GhClient",
+    "GhError",
+    "comment_body",
+    "ensure_commits",
+    "fetch_pr",
+    "post_review",
+    "repo_or_exit",
+    "resolve_pr",
+    "state_key",
+]

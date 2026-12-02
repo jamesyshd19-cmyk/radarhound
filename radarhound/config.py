@@ -55,6 +55,7 @@ class Config:
     distill_every: int = 5
     distill_batch: int = 40
     gitlab_project: str = ""
+    github_repo: str = ""
     review_bot_users: list = field(default_factory=list)
     repo_label: str = "app"
     classifier_engine: str = "claude"
@@ -167,6 +168,7 @@ def default_config():
         distill_every=5,
         distill_batch=40,
         gitlab_project="",
+        github_repo="",
         review_bot_users=[],
         repo_label="app",
         classifier_engine="claude",
@@ -334,6 +336,7 @@ spec_globs = []             # spec file globs discovered by rh init
 distill_every = 5               # run distillation after this many undistilled feedback items
 distill_batch = 40              # feedback items per distill engine call
 gitlab_project = ""             # GitLab project path, e.g. "group/project"
+github_repo = ""                # GitHub owner/name for --pr; empty: taken from the origin remote
 review_bot_users = []  # usernames of review bots on GitLab; rh learn --from-gitlab reads their findings
 repo_label = "app"              # the <repo> part of a lesson/feedback source id
 classifier_engine = "claude"  # engine for router b classifier (tools off)
@@ -443,6 +446,7 @@ _KNOWN_TYPES = {
     "distill_every": "int",
     "distill_batch": "int",
     "gitlab_project": "str",
+    "github_repo": "str",
     "review_bot_users": "strlist",
     "repo_label": "str",
     "classifier_engine": "str",

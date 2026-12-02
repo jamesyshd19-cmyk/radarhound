@@ -19,6 +19,13 @@ class ReleaseVersionsTest(unittest.TestCase):
         self.assertEqual(npm["version"], project["version"])
         self.assertEqual(npm["name"], project["name"])
 
+    def test_changelog_has_an_entry_for_this_version(self):
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        version = radarhound.__version__
+        self.assertIn("\n## [%s] - " % version, text,
+                      "add a CHANGELOG.md entry for %s before releasing" % version)
+        self.assertIn("\n[%s]: " % version, text)
+
     def test_npm_launcher_names_both_commands(self):
         npm = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
         with open(ROOT / "pyproject.toml", "rb") as handle:

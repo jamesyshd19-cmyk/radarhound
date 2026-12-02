@@ -1,0 +1,57 @@
+# Changelog
+
+What changed in each release. The newest release is first. Versions follow
+[semantic versioning](https://semver.org); before 1.0, a minor version may
+change behaviour.
+
+## [0.1.2] - 2026-12-03
+
+### Added
+
+- `rh review --pr N` reviews GitHub pull request N. It reads the pull request
+  with `gh`, fetches its commits when they are not in the local clone (pull
+  requests from forks too), and reviews the same range GitHub shows under
+  "Files changed".
+- `rh review --pr N --post` posts the review as one comment on the pull
+  request. A later `--post` edits that comment instead of adding another, and
+  covers the whole pull request unless `--scope latest` is given. If posting
+  fails, the review is still saved.
+- Config key `github_repo` (`owner/name`). When it is empty, the repository is
+  read from the `origin` remote.
+- This changelog.
+
+### Fixed
+
+- After stopping an engine call at its timeout, Radarhound waits at most 15
+  seconds for the call's remaining output. Before, the wait had no limit, so a
+  leftover child process could hold the review open.
+
+## [0.1.1] - 2026-12-02
+
+### Added
+
+- `rh setup`: one command from install to the first review. It shows a welcome
+  banner and asks which coding agent you use (Claude Code, Codex or OpenCode).
+  It then creates `.radarhound/`, finds the target branch, keeps local files
+  out of git, checks the review engine, writes the project profile, and
+  installs the slash commands and a skill for that agent.
+- `rh` with no command shows the banner and points to `rh setup`.
+- An npm launcher: `npx radarhound` runs the Python package through `uvx`,
+  `pipx` or `python`.
+
+### Changed
+
+- `/rh-review` runs in the background and lists each finding when it ends.
+
+### Fixed
+
+- `rh setup` says "Not ready yet" when Claude Code is not installed, instead
+  of reporting success.
+
+## [0.1.0] - 2026-12-02
+
+- First public release, on PyPI.
+
+[0.1.2]: https://github.com/radarhound/radarhound/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/radarhound/radarhound/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/radarhound/radarhound/releases/tag/v0.1.0

@@ -25,4 +25,7 @@ repository: the config, the reviews, the raw engine output, your feedback, the
 lessons and the call log. Nothing is uploaded. Add `.radarhound/` to your
 `.gitignore` unless you want to share reviews and lessons with your team.
 
-`--post` prints the GitLab API calls it would make and posts nothing.
+`rh review --pr N --post` posts the review as a comment on GitHub pull request
+N, where everyone who can see the pull request can read it. Without `--post`,
+nothing is posted. For GitLab, `--mr N --post` prints the API calls it would
+make and posts nothing.

@@ -9,8 +9,9 @@ and no third-party Python dependencies.
 
 **Status: early.** It is used daily on its author's GitLab projects on Windows.
 The tests pass on Windows, Linux and macOS, but real reviews have only been
-run on Windows, and GitHub pull requests are not supported yet. See
+run on Windows. GitHub pull requests are new in 0.1.2. See
 [ROADMAP.md](https://github.com/radarhound/radarhound/blob/main/ROADMAP.md); help is welcome.
+What changed in each release: [CHANGELOG.md](https://github.com/radarhound/radarhound/blob/main/CHANGELOG.md).
 
 ## How it works
 
@@ -60,7 +61,7 @@ triage, 35 of 48 findings were real (73%).
 - git
 - One engine CLI, signed in. The default is `claude` (Claude Code), which
   `rh` runs with `Read`, `Grep` and `Glob` only.
-- Optional: `glab`, for GitLab merge requests
+- Optional: `gh`, for GitHub pull requests; `glab`, for GitLab merge requests
 
 ## Install
 
@@ -105,6 +106,8 @@ Useful variations:
 rh review --dry-run            # print the decision and the chunks, write nothing
 rh review --scope latest       # only what changed since the last review
 rh review --mode scout         # material findings only (default: hound, everything real)
+rh review --pr 42              # review GitHub pull request 42 (fetches it if needed)
+rh review --pr 42 --post       # ...and post the review as one comment on the PR
 rh review --mr 123             # review GitLab merge request 123
 rh follow --source origin --branch my-branch   # review every new push
 rh feedback <fingerprint> decline --reason "by design"
@@ -171,6 +174,7 @@ comment on every key. The ones you will touch first:
 | `high_risk` | Globs that always get a deep review |
 | `max_calls_per_review`, `max_minutes` | Budgets for one review |
 | `backlog_files` | Markdown backlogs; a finding that matches a row is listed as tracked |
+| `github_repo` | GitHub `owner/name` for `--pr`; empty: read from the `origin` remote |
 | `gitlab_project` | GitLab project path for `--mr` |
 | `review_bot_users` | Usernames of review bots on GitLab; `rh learn --from-gitlab` learns from their findings and your replies |
 | `rules_yaml_file` | A YAML file of per-path review instructions to load into every review |

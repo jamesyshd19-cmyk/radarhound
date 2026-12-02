@@ -5,13 +5,15 @@ so on the issue before you begin, so two people do not do the same thing.
 
 ## Reach
 
-- **GitHub pull requests.** `rh review --mr N` and `rh learn --from-gitlab`
-  use `glab` and GitLab only. Local reviews (`rh review`, `rh follow`) work on
-  any git repository. Add a `gh` client beside `radarhound/gitlab.py`.
+- **Learn from GitHub pull requests.** `rh review --pr N --post` reviews a
+  pull request and posts one comment, but `rh learn --from-gitlab` (learning
+  from a review bot's findings and your replies) is GitLab only. Add
+  `rh learn --from-github` on top of `radarhound/github.py`.
 - **Linux and macOS.** The tests pass on all three systems in CI, but real
   reviews with a real engine have only been run on Windows. Run `rh canary`
   and a review there, and report what breaks.
-- **Really post the review.** `--post` prints the API calls and posts nothing.
+- **Post on GitLab.** On GitHub `--post` writes one comment; on GitLab it
+  still prints the `glab` calls and posts nothing.
 - **More engines verified.** `gemini`, `qwen` and `kilo` ship as untested
   command templates; `agy` and `codex` ship with tools off. Run `rh canary`
   on each, fix the template, and record what you found.
@@ -21,8 +23,8 @@ so on the issue before you begin, so two people do not do the same thing.
 - **Slash commands for Codex and OpenCode.** `rh setup` installs the skill
   for both, but the `/rh-*` shortcuts exist only for Claude Code.
 - **Arrow-key chooser.** `rh setup` asks for a number today.
-- **A self-hosted pull-request bot.** On top of GitHub pull-request support
-  and real posting: review every new pull request, post one comment, fail a
+- **A self-hosted pull-request bot.** On top of `rh review --pr N --post`:
+  review every new pull request, fail a
   merge check on a Critical or Major finding, and ship a Docker image, a
   GitHub Action and a GitLab CI template.
 - **A challenger from another model family.** Let the verify pass run on a

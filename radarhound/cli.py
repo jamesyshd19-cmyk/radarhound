@@ -65,10 +65,13 @@ def build_parser():
         action="store_true",
         help="print the decision and chunks, write nothing",
     )
+    review.add_argument("--pr", default=None, metavar="N",
+                        help="review GitHub pull request N (needs gh)")
     review.add_argument("--mr", default=None, metavar="N",
-                        help="review GitLab MR N")
+                        help="review GitLab MR N (needs glab)")
     review.add_argument("--post", action="store_true",
-                        help="print the glab api calls (dry-run only)")
+                        help="with --pr: post the review as one comment on the pull request "
+                             "(a later --post edits it); with --mr: print the glab calls only")
     review.add_argument("--title", default=None,
                         help="MR title for local reviews (before an MR exists)")
     review.add_argument("--description-file", default=None,
@@ -267,6 +270,7 @@ def main(argv=None):
                 dry_run=args.dry_run,
                 memory_dir=memory_dir,
                 mr=args.mr,
+                pr=getattr(args, "pr", None),
                 post=args.post,
                 title=getattr(args, "title", None),
                 description_file=getattr(args, "description_file", None),
@@ -302,6 +306,8 @@ def main(argv=None):
                     _warning = None
                 if _warning:
                     print(_warning, file=sys.stderr)
+            return 1
+        if isinstance(info, dict) and info.get("post_error"):
             return 1
         return 0
     if args.cmd == "follow":

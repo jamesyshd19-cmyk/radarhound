@@ -1,0 +1,337 @@
+"""GitHub pull requests: rh review --pr N, and --post as one comment."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from radarhound import github as github_mod
+from radarhound.engines.fake import FakeEngine
+
+
+def _git(repo, *args):
+    proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True,
+                          text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _engines(with_finding):
+    hunt = "\n".join([
+        json.dumps({
+            "severity": "Major", "category": "state bookkeeping",
+            "file": "app.py", "line_start": 1, "line_end": 1,
+            "title": "Leak on error", "body": "Body of the leak.",
+            "trigger": "Run it.", "evidence": ["app.py:1"]}),
+        '{"done": true, "files_read": 1}'])
+    verify = json.dumps({"index": 0, "verdict": "CONFIRMED", "why": "real",
+                         "evidence": ["app.py:1"]})
+
+    def respond(task, workdir, tools, model, effort):
+        if task.startswith("## Findings under review"):
+            return verify if with_finding else ""
+        return hunt if with_finding else '{"done": true, "files_read": 0}\n'
+    return {"fake": FakeEngine(responses=respond)}
+
+
+class FakeGh:
+    def __init__(self, pr_data):
+        self.pr_data = pr_data
+        self.comments = []
+        self.calls = []
+
+    def api(self, path, method="GET", fields=None):
+        self.calls.append((method, path, fields))
+        if method == "GET" and path == "user":
+            return {"login": "Reviewer"}
+        if method == "GET" and path == "repos/acme/widget/pulls/7":
+            return dict(self.pr_data)
+        if method == "GET" and path.startswith("repos/acme/widget/issues/7/comments"):
+            return [dict(c) for c in self.comments]
+        if method == "POST" and path == "repos/acme/widget/issues/7/comments":
+            comment = {"id": 100 + len(self.comments), "body": fields["body"],
+                       "user": {"login": "reviewer"},
+                       "html_url": "https://github.com/acme/widget/pull/7#c%d"
+                       % (100 + len(self.comments))}
+            self.comments.append(comment)
+            return comment
+        if method == "PATCH" and path.startswith("repos/acme/widget/issues/comments/"):
+            cid = int(path.rsplit("/", 1)[1])
+            for comment in self.comments:
+                if comment["id"] == cid:
+                    comment["body"] = fields["body"]
+                    return comment
+        raise AssertionError("unexpected call: %s %s" % (method, path))
+
+
+class PullRequestReviewTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp(prefix="rh-test-pr-")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+        _git(self.repo, "init", "-b", "main")
+        _git(self.repo, "config", "user.name", "RH Test")
+        _git(self.repo, "config", "user.email", "rh-test@example.com")
+        (self.repo / "app.py").write_text("print(1)\n", encoding="utf-8")
+        _git(self.repo, "add", "app.py")
+        _git(self.repo, "commit", "-m", "base")
+        self.fork_point = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "checkout", "-b", "feat-pr")
+        (self.repo / "app.py").write_text("print(2)\n", encoding="utf-8")
+        _git(self.repo, "commit", "-am", "feat change")
+        self.head = _git(self.repo, "rev-parse", "HEAD").strip()
+        # main moves on after the branch was cut; it must not enter the range.
+        _git(self.repo, "checkout", "main")
+        (self.repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.repo, "add", "other.py")
+        _git(self.repo, "commit", "-m", "later on main")
+        self.base_tip = _git(self.repo, "rev-parse", "HEAD").strip()
+
+        self.old_cwd = Path.cwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, self.old_cwd)
+        from radarhound.cli import main as _main
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(_main(["init"]), 0)
+        (self.repo / ".radarhound" / "config.toml").write_text(
+            'hunt_engines = ["fake"]\nverify_engine = "fake"\n'
+            'hunt_mode = "sweep"\ngithub_repo = "acme/widget"\n',
+            encoding="utf-8")
+        from radarhound import canary as canary_mod
+        entry = {"engine": "fake", "find": True, "write_blocked": True,
+                 "shell_blocked": True, "effort_names": [], "seconds": 0.1,
+                 "help_excerpt": "", "ts": "2026-01-01T00:00:00+00:00",
+                 "cmd_hash": canary_mod.engine_cmd_hash(FakeEngine())}
+        (self.repo / ".radarhound" / "canary.json").write_text(
+            json.dumps({"fake": entry}), encoding="utf-8")
+
+    def _pr(self):
+        return {"number": 7, "title": "Make it two", "body": "Prints 2.",
+                "head": {"sha": self.head, "ref": "feat-pr"},
+                "base": {"sha": self.base_tip, "ref": "main"}}
+
+    def _review(self, client, **kwargs):
+        from radarhound.review import run_review
+
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            info = run_review(repo=self.repo, pr=7, client=client,
+                              engines=_engines(kwargs.pop("finding", True)),
+                              **kwargs)
+        return info, err.getvalue()
+
+    def test_range_is_merge_base_to_head_keyed_by_the_pr(self):
+        client = FakeGh(self._pr())
+        info, _err = self._review(client)
+        self.assertEqual(info["scope"].range_from, self.fork_point)
+        self.assertEqual(info["scope"].head_sha, self.head)
+        self.assertEqual([f.path for f in info["scope"].files], ["app.py"])
+        self.assertEqual(info["pr"], 7)
+        self.assertEqual(info["context"]["title"], "Make it two")
+        state = json.loads((self.repo / ".radarhound" / "state.json")
+                           .read_text(encoding="utf-8"))
+        # Keyed by the PR, never by the head branch name (a fork's "main"
+        # would share the key with a local review of main).
+        self.assertEqual(state.get("github:acme/widget#7"), self.head)
+        self.assertNotIn("feat-pr", state)
+        self.assertFalse(client.comments, "no --post, nothing posted")
+
+    def test_post_creates_one_comment_then_edits_it(self):
+        client = FakeGh(self._pr())
+        info, err = self._review(client, post=True)
+        self.assertEqual(len(client.comments), 1)
+        body = client.comments[0]["body"]
+        self.assertIn(github_mod.COMMENT_MARKER, body)
+        self.assertIn("Leak on error", body)
+        self.assertIn("https://github.com/acme/widget/blob/%s/app.py#L1"
+                      % self.head, body)
+        self.assertIn("posted the review comment", err)
+        self.assertEqual(info["posted_url"], client.comments[0]["html_url"])
+
+        info, err = self._review(client, post=True, again=True, finding=False,
+                                 scope_choice="mr")
+        self.assertEqual(len(client.comments), 1)
+        self.assertIn("No findings", client.comments[0]["body"])
+        self.assertIn("updated the review comment", err)
+
+    def test_post_after_a_new_push_covers_the_whole_pr(self):
+        client = FakeGh(self._pr())
+        self._review(client, post=True)
+        _git(self.repo, "checkout", "feat-pr")
+        (self.repo / "more.py").write_text("y = 2\n", encoding="utf-8")
+        _git(self.repo, "add", "more.py")
+        _git(self.repo, "commit", "-m", "second push")
+        self.head = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "checkout", "main")
+        client.pr_data = self._pr()
+        info, _err = self._review(client, post=True)
+        self.assertEqual(info["scope"].range_from, self.fork_point)
+        self.assertEqual(sorted(f.path for f in info["scope"].files),
+                         ["app.py", "more.py"])
+        self.assertEqual(len(client.comments), 1)
+        self.assertIn("Leak on error", client.comments[0]["body"])
+
+    def test_post_of_an_already_reviewed_range_posts_that_review(self):
+        client = FakeGh(self._pr())
+        self._review(client, scope_choice="mr")
+        self.assertFalse(client.comments)
+        info, err = self._review(client, post=True, scope_choice="mr")
+        self.assertTrue(info.get("already_reviewed"))
+        self.assertEqual(len(client.comments), 1)
+        self.assertIn("Leak on error", client.comments[0]["body"])
+        self.assertIn("posted the review comment", err)
+
+    def test_a_marker_comment_by_someone_else_is_never_edited(self):
+        client = FakeGh(self._pr())
+        client.comments.append({"id": 50, "user": {"login": "someone"},
+                                "body": "quoting " + github_mod.COMMENT_MARKER,
+                                "html_url": "u50"})
+        self._review(client, post=True)
+        self.assertEqual(len(client.comments), 2)
+        self.assertTrue(client.comments[0]["body"].startswith("quoting"))
+        self.assertFalse([c for c in client.calls if c[0] == "PATCH"])
+
+    def test_no_fetch_with_a_missing_head_exits_2_without_fetching(self):
+        pr = self._pr()
+        pr["head"] = {"sha": "1" * 40, "ref": "gone"}
+        err = io.StringIO()
+        from radarhound.review import run_review
+        with redirect_stderr(err), redirect_stdout(io.StringIO()),                 self.assertRaises(SystemExit) as raised:
+            run_review(repo=self.repo, pr=7, client=FakeGh(pr),
+                       engines=_engines(False), no_fetch=True)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("fetching is off", err.getvalue())
+
+    def test_failed_post_on_an_already_reviewed_range_is_reported(self):
+        class Failing(FakeGh):
+            def api(self, path, method="GET", fields=None):
+                if method != "GET":
+                    raise github_mod.GhError("HTTP 403")
+                return super().api(path, method, fields)
+
+        client = Failing(self._pr())
+        self._review(client, scope_choice="mr")
+        info, _err = self._review(client, post=True, scope_choice="mr")
+        self.assertTrue(info.get("already_reviewed"))
+        self.assertIn("HTTP 403", info["post_error"])
+
+    def test_cli_exits_1_when_the_post_failed(self):
+        from radarhound import cli
+        from unittest import mock
+
+        with mock.patch("radarhound.review.run_review",
+                        return_value={"status": "reviewed", "failed_calls": 0,
+                                      "post_error": "HTTP 403"}):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["review", "--pr", "7", "--post"]), 1)
+
+    def test_post_failure_keeps_the_review(self):
+        class Failing(FakeGh):
+            def api(self, path, method="GET", fields=None):
+                if method != "GET":
+                    raise github_mod.GhError("HTTP 403")
+                return super().api(path, method, fields)
+
+        info, err = self._review(Failing(self._pr()), post=True)
+        self.assertTrue(Path(info["json"]).is_file())
+        self.assertIn("HTTP 403", info["post_error"])
+        self.assertIn("the review is saved", err)
+
+    def test_pr_and_mr_together_or_post_alone_exit_2(self):
+        from radarhound.review import run_review
+
+        for kwargs in ({"pr": 7, "mr": 7}, {"post": True},
+                       {"pr": 7, "base": "main"}):
+            with redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as raised:
+                run_review(repo=self.repo, client=FakeGh(self._pr()),
+                           engines=_engines(False), **kwargs)
+            self.assertEqual(raised.exception.code, 2, kwargs)
+
+
+class RepoAndFetchTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp(prefix="rh-test-prf-")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+        _git(self.repo, "init", "-b", "main")
+        _git(self.repo, "config", "user.name", "RH Test")
+        _git(self.repo, "config", "user.email", "rh-test@example.com")
+        (self.repo / "a.txt").write_text("a\n", encoding="utf-8")
+        _git(self.repo, "add", "a.txt")
+        _git(self.repo, "commit", "-m", "base")
+
+    def test_repo_from_origin_or_config(self):
+        class Cfg:
+            github_repo = ""
+
+        _git(self.repo, "remote", "add", "origin",
+             "git@github.com:acme/widget.git")
+        self.assertEqual(github_mod.repo_or_exit(self.repo, Cfg()), "acme/widget")
+        Cfg.github_repo = "other/name"
+        self.assertEqual(github_mod.repo_or_exit(self.repo, Cfg()), "other/name")
+        Cfg.github_repo = ""
+        _git(self.repo, "remote", "set-url", "origin",
+             "https://gitlab.com/acme/widget.git")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            github_mod.repo_or_exit(self.repo, Cfg())
+
+    def test_fetch_source_is_the_api_repo_not_a_fork_origin(self):
+        _git(self.repo, "remote", "add", "origin",
+             "https://github.com/me/widget.git")
+        self.assertEqual(github_mod._fetch_source(self.repo, "me/widget"),
+                         "origin")
+        self.assertEqual(github_mod._fetch_source(self.repo, "acme/widget"),
+                         "https://github.com/acme/widget.git")
+
+    def test_missing_head_is_fetched_as_pull_ref(self):
+        bare = Path(tempfile.mkdtemp(prefix="rh-test-prb-")).resolve()
+        self.addCleanup(shutil.rmtree, str(bare), True)
+        _git(bare, "init", "--bare", "-b", "main")
+        _git(self.repo, "remote", "add", "origin", str(bare))
+        _git(self.repo, "push", "-q", "origin", "main")
+        base = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "checkout", "-b", "contrib")
+        _git(self.repo, "commit", "--allow-empty", "-m", "from a fork")
+        head = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+        _git(self.repo, "checkout", "main")
+        _git(self.repo, "branch", "-D", "contrib")
+        _git(self.repo, "reflog", "expire", "--expire=now", "--all")
+        _git(self.repo, "gc", "-q", "--prune=now")
+        self.assertFalse(github_mod._has_commit(self.repo, head))
+        github_mod.ensure_commits(self.repo, 7, base, head, repo=None)
+        self.assertTrue(github_mod._has_commit(self.repo, head))
+
+
+class CommentBodyTest(unittest.TestCase):
+    def test_incomplete_and_long_reviews(self):
+        payload = {"id": "r1", "range": "a..b", "status": "incomplete",
+                   "findings": [{"severity": "Minor", "title": "T%d" % i,
+                                 "file": "f.py", "line_start": i,
+                                 "line_end": i, "body": "x" * 2000,
+                                 "fp": "%016x" % i} for i in range(1, 60)]}
+        body = github_mod.comment_body(payload)
+        self.assertIn("59 findings in `a..b`: 59 Minor.", body)
+        self.assertIn("This review is incomplete", body)
+        self.assertLessEqual(len(body), github_mod._MAX_COMMENT_CHARS)
+        self.assertIn("did not fit in a GitHub comment", body)
+        # Whole findings only: every heading shown keeps its fp marker.
+        self.assertEqual(body.count("\n### "), body.count("<!-- radarhound fp="))
+
+    def test_a_heading_inside_a_body_does_not_move_the_cut(self):
+        finding = {"severity": "Minor", "title": "T", "file": "f.py",
+                   "line_start": 1, "line_end": 1, "fp": "0" * 16,
+                   "body": ("y" * 1000 + "\n### Suggested fix\n") * 20}
+        payload = {"id": "r1", "range": "a..b", "findings": [finding] * 5}
+        body = github_mod.comment_body(payload)
+        self.assertEqual(body.count("### Minor: T"),
+                         body.count("<!-- radarhound fp="))
+
+
+if __name__ == "__main__":
+    unittest.main()
