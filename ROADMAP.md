@@ -21,15 +21,9 @@ so on the issue before you begin, so two people do not do the same thing.
 
 ## Setup and integrations
 
-- **One-command setup.** `rh setup`: a welcome banner, then init, canary and
-  profile in one go, with a chooser for the tool you work in (Claude Code,
-  Codex, Muse) that installs the right command files. Keep it standard
-  library only, and silent when output is not a terminal.
-- **A Claude Code skill.** One skill that carries the whole cycle (review,
-  present the findings, record verdicts, fix, review again), so a user can
-  say "review my branch" instead of typing a slash command.
-- **Command files for other tools.** Codex and Muse equivalents of the
-  `/rh-*` slash commands.
+- **Slash commands for Codex and OpenCode.** `rh setup` installs the skill
+  for both, but the `/rh-*` shortcuts exist only for Claude Code.
+- **Arrow-key chooser.** `rh setup` asks for a number today.
 - **A self-hosted pull-request bot.** On top of GitHub pull-request support
   and real posting: review every new pull request, post one comment, fail a
   merge check on a Critical or Major finding, and ship a Docker image, a

@@ -1,0 +1,156 @@
+"""rh setup, the banner, and rh with no command."""
+
+import contextlib
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from radarhound import banner
+from radarhound import cli
+from radarhound import setup as setup_mod
+
+
+def _repo():
+    root = Path(tempfile.mkdtemp(prefix="rh-test-setup-")).resolve()
+    subprocess.run(["git", "init", "-q", "-b", "trunk", str(root)], check=True)
+    (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c",
+                    "user.email=t@example.com", "commit", "-q", "-m", "init"],
+                   check=True)
+    return root
+
+
+class _Stream(io.StringIO):
+    encoding = "utf-8"
+
+    def isatty(self):
+        return False
+
+
+class BannerTest(unittest.TestCase):
+    def test_plain_banner_has_no_escapes_and_names_the_version(self):
+        text = banner.render(colour=False, block=False)
+        self.assertNotIn("\033[", text)
+        self.assertNotIn("█", text)
+        self.assertIn("v%s" % banner.__version__, text)
+        self.assertEqual(len([l for l in text.splitlines() if "#" in l]), 5)
+
+    def test_colour_banner_paints_every_letter(self):
+        text = banner.render(colour=True, block=True)
+        self.assertIn("█", text)
+        self.assertEqual(text.count("\033[1;38;5;"), 5 * len(banner.WORD))
+
+    def test_wide_banner_fits_its_stated_width(self):
+        text = banner.render(colour=False, block=True, wide=True)
+        width = max(len(line) for line in text.splitlines()[:5])
+        self.assertLessEqual(width, banner.WIDE_COLUMNS)
+        self.assertGreater(width, 100)
+
+    def test_no_colour_off_a_terminal_or_with_no_color(self):
+        self.assertFalse(banner.use_colour(_Stream()))
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            tty = _Stream()
+            tty.isatty = lambda: True
+            self.assertFalse(banner.use_colour(tty))
+
+    def test_falls_back_to_ascii_when_the_stream_cannot_encode(self):
+        class Narrow(_Stream):
+            encoding = "cp1252"
+
+        stream = Narrow()
+        banner.show(stream)
+        self.assertNotIn("█", stream.getvalue())
+        self.assertIn("#####", stream.getvalue())
+
+
+class NoCommandTest(unittest.TestCase):
+    def test_rh_alone_shows_the_banner_and_points_to_setup(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main([])
+        self.assertEqual(code, 0)
+        self.assertIn("rh setup", out.getvalue())
+
+
+class SetupTest(unittest.TestCase):
+    def setUp(self):
+        self.root = _repo()
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.cwd = os.getcwd()
+        os.chdir(str(self.root))
+        self.addCleanup(os.chdir, self.cwd)
+
+    def _run(self, **kwargs):
+        stream = _Stream()
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = setup_mod.run(stream=stream, cwd=str(self.root), **kwargs)
+        return code, stream.getvalue()
+
+    def test_claude_code_setup_without_model_calls(self):
+        code, out = self._run(agent="claude-code", yes=True, canary=False)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.root / ".radarhound" / "config.toml").is_file())
+        self.assertIn('target_branch = "trunk"',
+                      (self.root / ".radarhound" / "config.toml").read_text(encoding="utf-8"))
+        skill = self.root / ".claude" / "skills" / "radarhound" / "SKILL.md"
+        self.assertTrue(skill.is_file())
+        text = skill.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: radarhound\n"))
+        self.assertNotIn("{rh}", text)
+        self.assertNotIn("{max_minutes}", text)
+        self.assertTrue((self.root / ".claude" / "commands" / "rh-review.md").is_file())
+        exclude = (self.root / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+        self.assertIn(".radarhound/", exclude)
+        self.assertIn(".claude/commands/rh-*.md", exclude)
+        self.assertIn("Engine check skipped", out)
+        self.assertIn("rh-review", out)
+
+    def test_codex_and_opencode_get_their_own_skill_folders(self):
+        code, _out = self._run(agent="codex", yes=True, canary=False)
+        self.assertEqual(code, 0)
+        self.assertTrue((self.root / ".agents" / "skills" / "radarhound" / "SKILL.md").is_file())
+        self.assertFalse((self.root / ".claude").exists())
+        code, _out = self._run(agent="opencode", yes=True, canary=False)
+        self.assertEqual(code, 0)
+        self.assertTrue((self.root / ".opencode" / "skills" / "radarhound" / "SKILL.md").is_file())
+
+    def test_rerun_is_safe_and_keeps_a_skill_the_user_wrote(self):
+        own = self.root / ".claude" / "skills" / "radarhound" / "SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_text("my own skill\n", encoding="utf-8")
+        for _ in range(2):
+            code, out = self._run(agent="claude-code", yes=True, canary=False)
+            self.assertEqual(code, 0)
+        self.assertEqual(own.read_text(encoding="utf-8"), "my own skill\n")
+        self.assertIn("untouched", out)
+        exclude = (self.root / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+        self.assertEqual(exclude.count(".radarhound/"), 1)
+
+    def test_chooser_takes_a_number_and_defaults_to_the_first_found(self):
+        out = setup_mod._Out(_Stream(), False, False)
+        answers = iter(["9", "x", "2"])
+        self.assertEqual(setup_mod.choose_agent(out, ["claude-code"], lambda _p: next(answers)),
+                         "codex")
+        self.assertEqual(setup_mod.choose_agent(out, ["opencode"], lambda _p: ""), "opencode")
+        self.assertEqual(setup_mod.choose_agent(out, [], lambda _p: ""), "none")
+
+    def test_outside_a_git_repo_it_refuses(self):
+        outside = Path(tempfile.mkdtemp(prefix="rh-test-nogit-")).resolve()
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        stream = _Stream()
+        with mock.patch("radarhound.project.find_root",
+                        side_effect=__import__("radarhound.gitutil").gitutil.GitError("no")):
+            code = setup_mod.run(stream=stream, cwd=str(outside), agent="none",
+                                 yes=True, canary=False)
+        self.assertEqual(code, 2)
+        self.assertIn("not a git repository", stream.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

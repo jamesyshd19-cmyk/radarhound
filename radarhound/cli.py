@@ -17,7 +17,18 @@ def build_parser():
         dest="memory_dir",
         help="memory directory (default .radarhound/memory)",
     )
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd")
+    setup_parser = sub.add_parser(
+        "setup", help="set up Radarhound in this repo, step by step (start here)")
+    setup_parser.add_argument(
+        "--agent", choices=["claude-code", "codex", "opencode", "none"],
+        default=None, help="the coding agent you work in (default: ask)")
+    setup_parser.add_argument(
+        "--yes", action="store_true",
+        help="accept every default without asking")
+    setup_parser.add_argument(
+        "--no-canary", action="store_true",
+        help="skip the engine check and the project profile (no model calls)")
     init_parser = sub.add_parser("init", help="create .radarhound/ in this git repo")
     init_parser.add_argument(
         "--no-engine", action="store_true",
@@ -228,6 +239,15 @@ def main(argv=None):
     memory_dir = getattr(args, "memory_dir", None)
     if memory_dir == ".radarhound/memory":
         pass
+    if args.cmd is None:
+        from .setup import welcome
+
+        return welcome()
+    if args.cmd == "setup":
+        from .setup import run as run_setup
+
+        return run_setup(agent=args.agent, yes=args.yes,
+                         canary=not args.no_canary)
     if args.cmd == "init":
         from .project import init
 

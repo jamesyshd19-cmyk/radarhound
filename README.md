@@ -77,18 +77,24 @@ For the newest unreleased code, install from GitHub instead:
 
 ## Quick start
 
-In any git repository:
+In your project:
 
 ```text
-rh init             # creates .radarhound/ with a commented config.toml
-rh canary           # checks each default engine: finds a symbol, cannot write, cannot run a shell
-rh init --refresh   # profiles the repo, now that an engine has passed its canary
-rh review           # reviews your branch against the target branch
+rh setup
 ```
 
-`rh review` refuses an engine that has no passing canary. Before the first
-review, set `target_branch` in `.radarhound/config.toml` if your base branch
-is not `main`. The review is written to `.radarhound/reviews/`.
+It asks which coding agent you work in (Claude Code, Codex or OpenCode), then
+in one go: creates `.radarhound/`, finds your target branch, keeps the state
+folder out of git, checks that the review engines can read but cannot write or
+run a shell, profiles the project, and installs a skill (plus slash commands
+for Claude Code). Re-running it is safe.
+
+Then commit your work on a branch and run `rh review`, or in your agent say
+"review my branch". The review is written to `.radarhound/reviews/`.
+
+The single steps are still there for scripts: `rh init`, `rh canary`,
+`rh init --refresh`, `rh slash install --dir .claude/commands`, and
+`rh setup --yes --agent claude-code` asks nothing.
 
 [docs/WALKTHROUGH.md](https://github.com/radarhound/radarhound/blob/main/docs/WALKTHROUGH.md) follows one change through a full
 cycle: review, verdicts, fix, re-review and the lesson learned from it.
@@ -108,19 +114,19 @@ rh stats                       # reviews, findings, time and money
 
 `rh <command> --help` lists every flag.
 
-## Use from Claude Code
+## Use from your coding agent
 
-Install the slash commands into the project, once:
+`rh setup` installs a `radarhound` skill for the agent you choose: in
+`.claude/skills` for Claude Code, `.agents/skills` for Codex and
+`.opencode/skills` for OpenCode. Say "review my branch" and the agent runs the
+whole cycle: review, present the findings, record your verdicts, fix, review
+again.
 
-```text
-rh slash install --dir .claude/commands
-```
+For Claude Code it also installs slash commands into the project's
+`.claude/commands`. Each command file names one repository, so a shared folder
+such as `~/.claude/commands` can serve only one project.
 
-Use the project's own `.claude/commands`. Each command file names one
-repository, so a shared folder such as `~/.claude/commands` can serve only one
-project.
-
-Then, in a Claude Code session:
+In a Claude Code session:
 
 1. `/rh-review` runs the review in the background, reads the report and lists
    every finding with its proposed call.
@@ -130,13 +136,14 @@ Then, in a Claude Code session:
 3. `/rh-review --scope latest` reviews only the fix.
 
 The other commands are `/rh-status`, `/rh-config`, `/rh-mode`, `/rh-hunt`,
-`/rh-pre`, `/rh-depth`, `/rh-scope` and `/rh-page`. `rh init` and `rh canary`
-have no slash command; run them in a terminal.
+`/rh-pre`, `/rh-depth`, `/rh-scope` and `/rh-page`. Setup itself asks
+questions, so run `rh setup` in a terminal.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
+| `rh setup` | Set up a repo in one go: banner, agent chooser, init, canary, profile, skill (start here) |
 | `rh init` | Create `.radarhound/` (config, memory, findings, state, reviews) |
 | `rh canary [engine...]` | Check that an engine can read and cannot write or run a shell |
 | `rh review` | Review the current change scope |

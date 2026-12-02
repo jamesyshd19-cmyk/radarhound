@@ -16,20 +16,27 @@ uv tool install radarhound
 Then, in your own project:
 
 ```text
-rh init
-rh canary
-rh init --refresh
+rh setup
 ```
 
-| Command | Script | What it does |
+It shows the banner, asks which coding agent you work in, and runs these steps
+in order, one line each:
+
+| Step | Script | What it does |
 |---|---|---|
-| `rh init` | `project.py`, `discover.py` | Creates `.radarhound/` with a commented `config.toml`. Scans the repo for rules files such as `CLAUDE.md`, specs, CI files and a backlog file. No model call |
-| `rh canary` | `canary.py` | Builds a throw-away repo and checks that each default engine can find a function, cannot write a file and cannot run a shell command. Writes `canary.json` |
-| `rh init --refresh` | `project.py`, `profile_prefix.md` | One model call that writes a short profile of the project. `rh init` skips it until an engine has passed its canary |
+| Init | `project.py`, `discover.py` | Creates `.radarhound/` with a commented `config.toml`. Scans the repo for rules files such as `CLAUDE.md`, specs, CI files and a backlog file. No model call |
+| Target branch | `setup.py` | Reads the default branch from git and writes it to `target_branch` |
+| Keep out of git | `setup.py` | Adds `.radarhound/` to `.git/info/exclude`, which stays on your machine |
+| Canary | `canary.py` | Builds a throw-away repo and checks that each default engine can find a function, cannot write a file and cannot run a shell command. Writes `canary.json` |
+| Profile | `project.py`, `profile_prefix.md` | One model call that writes a short profile of the project |
+| Agent | `setup.py`, `slash.py` | Installs the `radarhound` skill for your agent, and slash commands for Claude Code |
 
-Open `.radarhound/config.toml` and set two keys:
+Each step also exists on its own: `rh init`, `rh canary`, `rh init --refresh`
+and `rh slash install`.
 
-- `target_branch`: the branch your work is merged into.
+Then open `.radarhound/config.toml` and check two keys:
+
+- `target_branch`: the branch your work is merged into (setup fills it in).
 - `high_risk`: globs for the files that must always get a deep review, for
   example payments, sync or sign-in code.
 
@@ -131,7 +138,7 @@ one by hand.
 
 ## The same cycle from Claude Code
 
-Run `rh slash install --dir .claude/commands` once in the project. Then:
+`rh setup` installed the skill and the slash commands when you chose Claude Code. Then:
 
 1. `/rh-review` runs the review in the background, reads the report and lists
    every finding with its proposed call.
