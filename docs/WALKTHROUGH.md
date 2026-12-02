@@ -10,7 +10,7 @@ finding shown is an invented example.
 ## 1. Install and set up
 
 ```text
-uv tool install git+https://github.com/radarhound/radarhound
+uv tool install radarhound
 ```
 
 Then, in your own project:

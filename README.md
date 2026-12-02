@@ -10,7 +10,7 @@ and no third-party Python dependencies.
 **Status: early.** It is used daily on its author's GitLab projects on Windows.
 The tests pass on Windows, Linux and macOS, but real reviews have only been
 run on Windows, and GitHub pull requests are not supported yet. See
-[ROADMAP.md](ROADMAP.md); help is welcome.
+[ROADMAP.md](https://github.com/radarhound/radarhound/blob/main/ROADMAP.md); help is welcome.
 
 ## How it works
 
@@ -36,7 +36,7 @@ tests a change will break.
 
 These are the author's own records on private projects, side by side with a
 paid AI code review service that ran on the same commit ranges. The full
-tables are in [docs/TRIAL.md](docs/TRIAL.md).
+tables are in [docs/TRIAL.md](https://github.com/radarhound/radarhound/blob/main/docs/TRIAL.md).
 
 | | Radarhound | Paid reviewer |
 |---|---|---|
@@ -65,12 +65,15 @@ triage, 35 of 48 findings were real (73%).
 ## Install
 
 ```text
-uv tool install git+https://github.com/radarhound/radarhound
+uv tool install radarhound
 ```
 
-or `pipx install git+https://github.com/radarhound/radarhound`. From a clone, `uv tool install .`
-or `pip install .` inside a virtual environment works too. This
-gives you the `rh` command (`radarhound` is the same command).
+or `pipx install radarhound`, or `pip install radarhound` inside a virtual
+environment. This gives you the `rh` command (`radarhound` is the same
+command). To try it without installing, run `uvx radarhound --help`.
+
+For the newest unreleased code, install from GitHub instead:
+`uv tool install git+https://github.com/radarhound/radarhound`.
 
 ## Quick start
 
@@ -87,7 +90,7 @@ rh review           # reviews your branch against the target branch
 review, set `target_branch` in `.radarhound/config.toml` if your base branch
 is not `main`. The review is written to `.radarhound/reviews/`.
 
-[docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one change through a full
+[docs/WALKTHROUGH.md](https://github.com/radarhound/radarhound/blob/main/docs/WALKTHROUGH.md) follows one change through a full
 cycle: review, verdicts, fix, re-review and the lesson learned from it.
 
 Useful variations:
@@ -200,14 +203,14 @@ no model, and take a few minutes.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [ROADMAP.md](ROADMAP.md).
+See [CONTRIBUTING.md](https://github.com/radarhound/radarhound/blob/main/CONTRIBUTING.md) and [ROADMAP.md](https://github.com/radarhound/radarhound/blob/main/ROADMAP.md).
 
 ## Policies
 
-- [Privacy](docs/PRIVACY.md): what leaves your machine, and what is stored
-- [Security](docs/SECURITY.md): how to report a vulnerability
-- [Code of conduct](docs/CODE_OF_CONDUCT.md)
+- [Privacy](https://github.com/radarhound/radarhound/blob/main/docs/PRIVACY.md): what leaves your machine, and what is stored
+- [Security](https://github.com/radarhound/radarhound/blob/main/docs/SECURITY.md): how to report a vulnerability
+- [Code of conduct](https://github.com/radarhound/radarhound/blob/main/docs/CODE_OF_CONDUCT.md)
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/radarhound/radarhound/blob/main/LICENSE)
