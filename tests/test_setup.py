@@ -86,11 +86,25 @@ class SetupTest(unittest.TestCase):
         os.chdir(str(self.root))
         self.addCleanup(os.chdir, self.cwd)
 
-    def _run(self, **kwargs):
+    def _run(self, claude=True, **kwargs):
+        real_which = shutil.which
+
+        def which(name, *args, **kw):
+            if name == "claude":
+                return "/usr/bin/claude" if claude else None
+            return real_which(name, *args, **kw)
+
         stream = _Stream()
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()),                 mock.patch("radarhound.setup.shutil.which", side_effect=which):
             code = setup_mod.run(stream=stream, cwd=str(self.root), **kwargs)
         return code, stream.getvalue()
+
+    def test_without_claude_code_it_says_not_ready(self):
+        code, out = self._run(claude=False, agent="claude-code", yes=True, canary=False)
+        self.assertEqual(code, 1)
+        self.assertIn("is not on PATH", out)
+        self.assertIn("Not ready yet", out)
+        self.assertNotIn("Ready. Next", out)
 
     def test_claude_code_setup_without_model_calls(self):
         code, out = self._run(agent="claude-code", yes=True, canary=False)

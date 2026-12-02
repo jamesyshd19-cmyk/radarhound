@@ -246,7 +246,9 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
 
     # 4. The canary, then the profile.
     profile_ready = False
+    blocked = False
     if not shutil.which("claude"):
+        blocked = True
         out.bad("Claude Code (claude) is not on PATH. Reviews run on it today; "
                 "install it, sign in, then run rh setup again.")
     elif not canary:
@@ -259,6 +261,7 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
                   if not (entry.get("find") and entry.get("write_blocked")
                           and entry.get("shell_blocked"))]
         if failed:
+            blocked = True
             out.bad("Engine check failed for %s:" % ", ".join(failed))
             out.line(log.getvalue().rstrip())
             out.line("  Fix the engine (is claude signed in?), then run rh setup again.")
@@ -304,6 +307,10 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
 
     # 6. Next steps.
     out.line()
+    if blocked:
+        out.heading("Not ready yet: fix the line marked above, then run rh setup again.")
+        out.line()
+        return 1
     out.heading("Ready. Next:")
     out.line("  1. Commit your work on a branch.")
     if agent == "claude-code":
