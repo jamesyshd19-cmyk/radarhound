@@ -55,3 +55,28 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # The npm launcher runs the PyPI release, so it goes out only after PyPI.
+  # npm trusts this workflow through OIDC as well; no token is stored.
+  npm:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Publish the npm launcher unless this version is already there
+        working-directory: npm
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "radarhound@$version" version >/dev/null 2>&1; then
+            echo "radarhound@$version is already on npm"
+            exit 0
+          fi
+          npm publish --access public
