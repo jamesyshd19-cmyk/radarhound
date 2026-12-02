@@ -1,0 +1,241 @@
+"""Scope: merge-base, incremental range, and changed files (B1a).
+
+``resolve(repo, base, head, full, state)`` returns a
+:class:`Scope(base_sha, head_sha, range_from, files, incremental)` where
+``files`` is a list of ``ChangedFile(path, added, deleted, status,
+old_path)`` parsed from NUL-separated ``git diff --numstat`` and
+``--name-status`` output, joined on the new path.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class ChangedFile:
+    path: str
+    added: int = 0
+    deleted: int = 0
+    status: str = "M"
+    old_path: str | None = None
+
+
+@dataclass
+class Scope:
+    base_sha: str
+    head_sha: str
+    range_from: str
+    files: list = field(default_factory=list)
+    incremental: bool = False
+
+
+def state_key(repo, head, head_sha):
+    """Return the ``state.json`` key for a head ref.
+
+    The branch name of ``head`` (``git rev-parse --abbrev-ref <head>``),
+    or the full head sha when that prints ``HEAD`` (detached). A bare
+    sha (or a lookup that errors) falls back to the branches pointing at
+    the head sha: exactly one branch name wins, otherwise the full head
+    sha (never ``""``). An explicit ``--branch`` still wins because
+    callers pass it instead of calling this.
+    """
+    from . import gitutil
+
+    try:
+        out = gitutil.run(["rev-parse", "--abbrev-ref", head], cwd=repo).strip()
+    except gitutil.GitError:
+        out = ""
+    if out != "" and out != "HEAD":
+        return out
+    try:
+        refs = gitutil.run(
+            ["for-each-ref", "--points-at", head_sha,
+             "--format=%(refname)", "refs/heads", "refs/remotes"],
+            cwd=repo,
+        )
+    except gitutil.GitError:
+        return head_sha
+    names = []
+    for line in refs.splitlines():
+        ref = line.strip()
+        if not ref:
+            continue
+        if ref.startswith("refs/heads/"):
+            name = ref[len("refs/heads/"):]
+        elif ref.startswith("refs/remotes/"):
+            rest = ref[len("refs/remotes/"):]
+            parts = rest.split("/", 1)
+            if len(parts) != 2:
+                continue
+            name = parts[1]
+        else:
+            continue
+        if name == "HEAD" or name.endswith("/HEAD"):
+            continue
+        if name and name not in names:
+            names.append(name)
+    if len(names) == 1:
+        return names[0]
+    return head_sha
+
+
+def _parse_numstat(raw):
+    """Parse ``git diff -z --numstat`` into {new_path: (added, deleted, old)}."""
+    result = {}
+    if not raw:
+        return result
+    parts = raw.split("\0")
+    index = 0
+    while index < len(parts):
+        part = parts[index]
+        if part == "":
+            index += 1
+            continue
+        if "\t" not in part:
+            # A bare path: only valid as a rename target consumed below.
+            index += 1
+            continue
+        fields = part.split("\t")
+        if len(fields) < 3:
+            index += 1
+            continue
+        added_raw, deleted_raw = fields[0], fields[1]
+        first = "\t".join(fields[2:])
+        added = 0 if added_raw == "-" else int(added_raw)
+        deleted = 0 if deleted_raw == "-" else int(deleted_raw)
+        if first == "":
+            # Rename/copy with -z: empty path field, then old and new
+            # as their own NUL-terminated fields.
+            old = parts[index + 1] if index + 1 < len(parts) else ""
+            new = parts[index + 2] if index + 2 < len(parts) else ""
+            if new != "":
+                result[new] = (added, deleted, old if old != "" else None)
+            elif old != "":
+                result[old] = (added, deleted, None)
+            index += 3
+            continue
+        nxt = parts[index + 1] if index + 1 < len(parts) else None
+        if nxt is not None and nxt != "" and "\t" not in nxt:
+            # Rename (or copy): old path in this record, new path next.
+            result[nxt] = (added, deleted, first)
+            index += 2
+        else:
+            result[first] = (added, deleted, None)
+            index += 1
+    return result
+
+
+def _parse_name_status(raw):
+    """Parse ``git diff -z --name-status`` into {new_path: (status, old)}."""
+    result = {}
+    if not raw:
+        return result
+    parts = raw.split("\0")
+    index = 0
+    while index < len(parts):
+        part = parts[index]
+        if part == "":
+            index += 1
+            continue
+        if "\t" in part:
+            fields = part.split("\t")
+            code = fields[0]
+            if code[:1] in ("R", "C"):
+                old = "\t".join(fields[1:])
+                new = parts[index + 1] if index + 1 < len(parts) else old
+                result[new] = (code[:1], old)
+                index += 2
+            else:
+                result["\t".join(fields[1:])] = (code[:1], None)
+                index += 1
+        else:
+            code = part
+            if code[:1] in ("R", "C"):
+                old = parts[index + 1] if index + 1 < len(parts) else ""
+                new = parts[index + 2] if index + 2 < len(parts) else old
+                result[new] = (code[:1], old)
+                index += 3
+            elif len(code) == 1 and index + 1 < len(parts):
+                result[parts[index + 1]] = (code, None)
+                index += 2
+            else:
+                index += 1
+    return result
+
+
+def resolve(repo, base=None, head=None, full=False, state=None, key=None):
+    """Resolve the diff scope for ``head`` against ``base`` (or state).
+
+    ``head`` defaults to ``HEAD`` and ``base`` to
+    ``config.target_branch``. When ``state`` holds a sha for this head's
+    key that is an ancestor of head (and ``full`` is false), the diff
+    range is ``<state-sha>..<head>`` (incremental); otherwise it is
+    ``<merge-base>..<head>``.
+    """
+    from . import config as config_mod
+    from . import gitutil
+
+    repo = Path(repo)
+    head_ref = head if head is not None else "HEAD"
+    head_sha = gitutil.run(["rev-parse", head_ref], cwd=repo).strip()
+    if base is None:
+        base = config_mod.load(repo).target_branch
+    merge_base = gitutil.run(["merge-base", base, head_ref], cwd=repo).strip()
+
+    stored = state or {}
+    if key is None:
+        key = state_key(repo, head_ref, head_sha)
+    range_from = merge_base
+    incremental = False
+    candidate = stored.get(key)
+    if not full and isinstance(candidate, str) and candidate:
+        try:
+            gitutil.run(["merge-base", "--is-ancestor", candidate, head_sha], cwd=repo)
+            range_from = candidate
+            incremental = True
+        except gitutil.GitError:
+            range_from = merge_base
+            incremental = False
+
+    diff_range = "%s..%s" % (range_from, head_sha)
+    numstat_raw = gitutil.run(["diff", "-z", "--numstat", "-M", diff_range], cwd=repo)
+    status_raw = gitutil.run(
+        ["diff", "-z", "--name-status", "-M", diff_range], cwd=repo
+    )
+    numbers = _parse_numstat(numstat_raw)
+    statuses = _parse_name_status(status_raw)
+
+    files = []
+    for new_path, (added, deleted, old) in numbers.items():
+        status, old_from_status = statuses.get(new_path, ("M", None))
+        old_path = old if old is not None else old_from_status
+        files.append(
+            ChangedFile(
+                path=new_path,
+                added=added,
+                deleted=deleted,
+                status=status,
+                old_path=old_path,
+            )
+        )
+    for new_path, (status, old_path) in statuses.items():
+        if new_path not in numbers:
+            files.append(
+                ChangedFile(
+                    path=new_path,
+                    added=0,
+                    deleted=0,
+                    status=status,
+                    old_path=old_path,
+                )
+            )
+    files.sort(key=lambda item: item.path)
+    return Scope(
+        base_sha=merge_base,
+        head_sha=head_sha,
+        range_from=range_from,
+        files=files,
+        incremental=incremental,
+    )

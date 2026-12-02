@@ -1,0 +1,1296 @@
+"""Output: ``reviews/<id>.json`` and ``reviews/<id>.md`` (B1b).
+
+The json holds scope, decision, chunks, findings (with verdicts),
+refuted, suppressed, still_open, calls (count, seconds) and
+``budget_hit``. The md holds a header (range, files, depth, engines,
+minutes, calls), a walk-through table (file, +/-, chunk), findings
+grouped Critical/Major/Minor, then "Still open",
+"Suppressed (declined before)" and "Refuted by the verifier".
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+SEVERITY_ORDER = ("Critical", "Major", "Minor")
+
+
+def _is_code_finding(finding):
+    """Return True for code findings (missing kind counts as code)."""
+    try:
+        kind = finding.get("kind")
+    except Exception:
+        return True
+    if kind is None:
+        return True
+    return kind == "code"
+
+
+def _shown_severity(finding):
+    """Return the severity to display for a finding head.
+
+    Code findings use ``group_severity`` when grouped, else
+    ``severity`` (already rarity-capped by B10). Test/doc findings
+    are never capped: their ``severity_raw`` wins when present.
+    """
+    try:
+        kind = finding.get("kind")
+    except Exception:
+        kind = None
+    if kind in ("test", "doc"):
+        try:
+            raw = finding.get("severity_raw")
+        except Exception:
+            raw = None
+        if raw in ("Critical", "Major", "Minor"):
+            return raw
+    try:
+        if "group_severity" in finding:
+            return finding.get("group_severity")
+    except Exception:
+        pass
+    try:
+        return finding.get("severity")
+    except Exception:
+        return None
+
+
+def _head_is_preexisting(finding):
+    """Return True when a head (group or single) is all pre-existing.
+
+    A group head moves only when every member of its group is
+    pre-existing (the head's own ``origin`` plus each ``also``
+    member's); an ungrouped finding moves on its own ``origin``.
+    """
+    try:
+        if "group" in finding:
+            origins = [finding.get("origin")]
+            for member in finding.get("also") or []:
+                if isinstance(member, dict):
+                    origins.append(member.get("origin"))
+                else:
+                    origins.append(None)
+            return bool(origins) and all(
+                origin == "pre-existing" for origin in origins)
+        return finding.get("origin") == "pre-existing"
+    except Exception:
+        return False
+
+
+def _capped_note(finding):
+    """Return the ``(was Major: ...)`` title note, or ``""``."""
+    try:
+        raw = finding.get("severity_raw")
+        shown = finding.get("severity")
+    except Exception:
+        return ""
+    if not raw or raw == shown:
+        return ""
+    if raw not in ("Critical", "Major", "Minor"):
+        return ""
+    details = []
+    try:
+        likelihood = finding.get("likelihood")
+    except Exception:
+        likelihood = None
+    try:
+        stakes = finding.get("stakes")
+    except Exception:
+        stakes = None
+    try:
+        visible = finding.get("visible")
+    except Exception:
+        visible = None
+    if likelihood:
+        details.append(str(likelihood))
+    if stakes:
+        if stakes == "none":
+            details.append("no stakes")
+        else:
+            details.append("%s stakes" % stakes)
+    if visible is True:
+        details.append("visible")
+    elif visible is False:
+        details.append("silent")
+    if details:
+        return " (was %s: %s)" % (raw, ", ".join(details))
+    return " (was %s)" % raw
+
+
+def _call_line(finding):
+    """Return the ``Call: ...`` line for a block, or None."""
+    parts = []
+    try:
+        call = finding.get("call")
+    except Exception:
+        call = None
+    try:
+        cost = finding.get("cost")
+    except Exception:
+        cost = None
+    try:
+        origin = finding.get("origin")
+    except Exception:
+        origin = None
+    try:
+        stakes = finding.get("stakes")
+    except Exception:
+        stakes = None
+    try:
+        likelihood = finding.get("likelihood")
+    except Exception:
+        likelihood = None
+    try:
+        visible = finding.get("visible")
+    except Exception:
+        visible = None
+    if call:
+        parts.append(str(call))
+    if cost:
+        parts.append(str(cost))
+    if origin:
+        parts.append(str(origin))
+    if stakes:
+        parts.append("stakes %s" % stakes)
+    if likelihood:
+        parts.append(str(likelihood))
+    if visible is True:
+        parts.append("visible")
+    elif visible is False:
+        parts.append("silent")
+    if not parts:
+        return None
+    return "Call: %s" % " · ".join(parts)
+
+
+def _proposed_counts(blocks):
+    """Count ``call`` values over the shown code blocks."""
+    fix_now = 0
+    lean = 0
+    separate = 0
+    for finding in blocks or []:
+        try:
+            call = finding.get("call") if isinstance(finding, dict) else None
+        except Exception:
+            call = None
+        if call == "fix now":
+            fix_now += 1
+        elif call == "lean":
+            lean += 1
+        elif call == "separate task":
+            separate += 1
+    return fix_now, lean, separate
+
+
+def _doc_record(doc_verdicts):
+    """Return the JSON-serialisable doc-verdict map (B4b)."""
+    if not doc_verdicts:
+        return {}
+    out = {}
+    for doc_path, verdict in (doc_verdicts or {}).items():
+        try:
+            kind = getattr(verdict, "kind", None)
+            if kind is None and isinstance(verdict, dict):
+                kind = verdict.get("kind")
+            score = getattr(verdict, "score", None)
+            if score is None and isinstance(verdict, dict):
+                score = verdict.get("score", 0)
+            names = getattr(verdict, "signals", None)
+            if names is None and isinstance(verdict, dict):
+                names = verdict.get("signals", [])
+            by = getattr(verdict, "by", None)
+            if by is None and isinstance(verdict, dict):
+                by = verdict.get("by")
+            why = getattr(verdict, "why", None)
+            if why is None and isinstance(verdict, dict):
+                why = verdict.get("why")
+            out[str(doc_path)] = {
+                "kind": str(kind or "prose"),
+                "score": int(score or 0),
+                "signals": list(names or []),
+                "by": str(by or "signals"),
+                "why": str(why or ""),
+            }
+        except Exception:
+            continue
+    return out
+
+
+def build_payload(review_id, scope, decision, chunks, findings, refuted,
+                  suppressed, still_open, calls, budget_hit, engines,
+                  minutes, status="reviewed", branch="", context=None,
+                  doc_verdicts=None, hunt_failures=None,
+                  verify_failures=None, hunt_skipped=None, deduped=0,
+                  hunt_mode="sweep", questions=None,
+                  probe_failures=None, probe_skipped=None,
+                  rules_errors=None, grouping=None,
+                  scope_choice="auto", time_by_pass=None,
+                  carried=None, tracked=None, pre_existing=None,
+                  pre_existing_config=None, call_budget=None,
+                  minute_budget=None, call_budget_base=None,
+                  calls_per_file=None, max_calls_ceiling=None,
+                  minute_budget_base=None, minutes_per_file=None,
+                  max_minutes_ceiling=None, classifier_status=None,
+                  history_dropped=0, report_mode="hound",
+                  mode_hidden=None, structure_pins=0, tokens=None):
+    """Build the ``reviews/<id>.json`` payload dict.
+
+    ``branch`` is the B1a ``scope.state_key()`` of the head (B2: used by
+    GitLab learning to match reviews to MR source branches). Each
+    finding keeps its ``lessons`` id list. ``context`` is the optional
+    MR context (B4); the payload records only its title and char count.
+    ``doc_verdicts`` maps every changed doc file to its doctype verdict
+    (B4b). ``classifier_status`` is the B16 ``(engine_name, status)``
+    tuple (or None); the payload carries it only when it is not None.
+    """
+    files = [
+        {
+            "path": item.path,
+            "added": item.added,
+            "deleted": item.deleted,
+            "status": item.status,
+            "old_path": item.old_path,
+        }
+        for item in scope.files
+    ]
+    payload = {
+        "id": review_id,
+        "status": status,
+        "head_sha": scope.head_sha,
+        "base_sha": scope.base_sha,
+        "range": "%s..%s" % (scope.range_from, scope.head_sha),
+        "range_from": scope.range_from,
+        "incremental": scope.incremental,
+        "branch": branch,
+        "scope": {
+            "base_sha": scope.base_sha,
+            "head_sha": scope.head_sha,
+            "range_from": scope.range_from,
+            "incremental": scope.incremental,
+            "files": files,
+        },
+        "decision": {
+            "review": decision.review,
+            "depth": decision.depth,
+            "reason": decision.reason,
+        },
+        "files": files,
+        "chunks": [
+            {"files": list(chunk.files), "diff_lines": chunk.diff_lines,
+             "related": dict(getattr(chunk, "related", {}) or {})}
+            for chunk in chunks
+        ],
+        "findings": list(findings),
+        "refuted": list(refuted),
+        "suppressed": list(suppressed),
+        "still_open": list(still_open),
+        "calls": {
+            "count": len(calls),
+            "seconds": sum(call.get("seconds", 0.0) for call in calls),
+        },
+        "engines": dict(engines),
+        "minutes": minutes,
+        "budget_hit": budget_hit,
+        "context": _context_record(context),
+        "doc_verdicts": _doc_record(doc_verdicts),
+        "hunt_failures": list(hunt_failures or []),
+        "verify_failures": list(verify_failures or []),
+        "hunt_skipped": list(hunt_skipped or []),
+        "deduped": int(deduped or 0),
+        "hunt_mode": str(hunt_mode or "sweep"),
+        "questions": list(questions or []),
+        "probe_failures": list(probe_failures or []),
+        "probe_skipped": list(probe_skipped or []),
+        "rules_errors": list(rules_errors or []),
+        "grouping": dict(grouping or {}),
+        "scope_choice": str(scope_choice or "auto"),
+        "time_by_pass": list(time_by_pass or []),
+        "carried": list(carried or []),
+        "tracked": list(tracked or []),
+        "pre_existing": pre_existing,
+        "pre_existing_config": pre_existing_config,
+        "call_budget": call_budget,
+        "minute_budget": minute_budget,
+        "history_dropped": int(history_dropped or 0),
+        "structure_pins": int(structure_pins or 0),
+        "report_mode": str(report_mode or "hound"),
+        "mode_hidden": list(mode_hidden or []),
+        "call_budget_base": call_budget_base,
+        "calls_per_file": calls_per_file,
+        "max_calls_ceiling": max_calls_ceiling,
+        "minute_budget_base": minute_budget_base,
+        "minutes_per_file": minutes_per_file,
+        "max_minutes_ceiling": max_minutes_ceiling,
+        "tokens": tokens,
+    }
+    try:
+        _repeat_heads = [
+            item for item in (findings or [])
+            if isinstance(item, dict)
+            and ("group" not in item or item.get("group_head"))
+            and _is_code_finding(item)
+            and item.get("repeat_of")
+        ]
+        payload["pre_existing_repeats"] = len(_repeat_heads)
+    except Exception:
+        payload["pre_existing_repeats"] = 0
+    if classifier_status is not None:
+        payload["classifier_status"] = classifier_status
+    return payload
+
+
+def _context_record(context):
+    """Return the stored context record (title + char count) or None."""
+    if context is None:
+        return None
+    try:
+        title = str((context or {}).get("title") or "")
+        desc = str((context or {}).get("description") or "")
+    except Exception:
+        return None
+    if not title and not desc:
+        return {"title": "", "description_chars": 0}
+    return {"title": title, "description_chars": len(desc)}
+
+
+def incomplete_summary(record):
+    """Return ``(n, m, unit, reason, verify_failed)`` for an incomplete run.
+
+    ``record`` is a payload or the ``run_review`` info dict. Returns
+    None when the status is not ``incomplete``. Questions mode counts
+    unanswered questions (ask failures plus failed/skipped probes)
+    over kept questions; sweep mode counts failed/skipped hunt chunks
+    over chunks. ``reason`` is ``budget_hit`` when set, else
+    ``"engine failures"``. ``cli.py`` reads the same summary so the
+    stderr warning agrees with the report line.
+    """
+    try:
+        status = (record or {}).get("status", "")
+    except Exception:
+        return None
+    if status != "incomplete":
+        return None
+    try:
+        budget_hit = (record or {}).get("budget_hit")
+    except Exception:
+        budget_hit = None
+    reason = budget_hit if budget_hit else "engine failures"
+    try:
+        verify_failed = len((record or {}).get("verify_failures") or [])
+    except TypeError:
+        verify_failed = 0
+    try:
+        mode = str((record or {}).get("hunt_mode") or "sweep")
+    except Exception:
+        mode = "sweep"
+    if mode == "questions":
+        try:
+            nfail = len((record or {}).get("hunt_failures") or [])
+        except TypeError:
+            nfail = 0
+        try:
+            pfail = len((record or {}).get("probe_failures") or [])
+        except TypeError:
+            pfail = 0
+        try:
+            pskip = len((record or {}).get("probe_skipped") or [])
+        except TypeError:
+            pskip = 0
+        try:
+            kept = len([q for q in ((record or {}).get("questions") or [])
+                        if isinstance(q, dict) and q.get("kept")])
+        except TypeError:
+            kept = 0
+        return (nfail + pfail + pskip, kept, "questions",
+                reason, verify_failed)
+    try:
+        hfail = len((record or {}).get("hunt_failures") or [])
+    except TypeError:
+        hfail = 0
+    try:
+        hskip = len((record or {}).get("hunt_skipped") or [])
+    except TypeError:
+        hskip = 0
+    try:
+        total = len((record or {}).get("chunks") or [])
+    except TypeError:
+        total = 0
+    return (hfail + hskip, total, "hunt chunks", reason, verify_failed)
+
+
+def incomplete_warning(record):
+    """Return the one-line incomplete-review warning, or None.
+
+    ``"> INCOMPLETE REVIEW: <n> of <m> <unit> not answered
+    (<reason>). This is not a clean result."``; a verify-only
+    incomplete instead names the failed verify batches, and a run
+    with both appends the verify count to the unanswered line.
+    """
+    summary = incomplete_summary(record)
+    if summary is None:
+        return None
+    n, m, unit, reason, verify_failed = summary
+    if n > 0:
+        line = ("> INCOMPLETE REVIEW: %d of %d %s not answered "
+                "(%s)." % (n, m, unit, reason))
+        if verify_failed:
+            line = ("%s; %d verify batches failed."
+                    % (line[:-1], verify_failed))
+            return line + " This is not a clean result."
+        return line + " This is not a clean result."
+    if verify_failed:
+        return ("> INCOMPLETE REVIEW: %d verify batches failed. "
+                "This is not a clean result." % verify_failed)
+    return None
+
+
+def _chunk_of(path, chunks):
+    for number, chunk in enumerate(chunks, 1):
+        if path in chunk.files:
+            return number
+    return ""
+
+
+def _tokens_line(tokens):
+    """Return the ``Tokens: ...`` report line for a tokens record.
+
+    Integers use ``,`` separators and cost shows 2 decimals; the
+    ``, $X.XX`` part is left out when ``cost_usd`` is None. Returns
+    None when the record is not a dict.
+    """
+    if not isinstance(tokens, dict):
+        return None
+    def _count(key):
+        try:
+            value = tokens.get(key, 0) or 0
+        except Exception:
+            return 0
+        if isinstance(value, bool):
+            return 0
+        if isinstance(value, int):
+            return value
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            return 0
+    try:
+        with_usage = int(tokens.get("calls_with_usage", 0) or 0)
+    except (TypeError, ValueError):
+        with_usage = 0
+    try:
+        calls = int(tokens.get("calls", 0) or 0)
+    except (TypeError, ValueError):
+        calls = 0
+    line = "Tokens: in {:,} (cache read {:,}, write {:,}) out {:,}".format(
+        _count("in"), _count("cache_read"), _count("cache_write"),
+        _count("out"))
+    try:
+        cost = tokens.get("cost_usd")
+    except Exception:
+        cost = None
+    if cost is not None:
+        try:
+            line += ", $%.2f" % float(cost)
+        except (TypeError, ValueError):
+            pass
+    line += " (usage on %d of %d calls)" % (with_usage, calls)
+    return line
+
+
+def render_markdown(payload, chunks, scope):
+    """Render the ``reviews/<id>.md`` text for a payload."""
+    lines = []
+    try:
+        warning = incomplete_warning(payload)
+    except Exception:
+        warning = None
+    if warning:
+        lines.append(warning)
+    lines.append("# Radarhound review %s" % payload["id"])
+    lines.append("")
+    lines.append("Range: %s (%s)" % (
+        payload["range"],
+        "incremental" if payload["incremental"] else "merge-base",
+    ))
+    _scope_choice = payload.get("scope_choice", "auto")
+    _state_key = payload.get("branch", "")
+    if _scope_choice == "auto":
+        if payload["incremental"]:
+            lines.append("Scope: auto (incremental from %s, key %s)" % (
+                str(payload.get("range_from", ""))[:7], _state_key))
+        else:
+            lines.append("Scope: auto (merge-base, key %s)" % _state_key)
+    else:
+        lines.append("Scope: %s (%s)" % (
+            _scope_choice,
+            "incremental" if payload["incremental"] else "merge-base",
+        ))
+    if payload.get("pre_existing_config") is not None:
+        lines.append("Pre-existing: %s (%s)" % (
+            payload.get("pre_existing") or "on",
+            payload.get("pre_existing_config"),
+        ))
+    header_line = ("Files: %d Depth: %s Engines: hunt=%s verify=%s Minutes: %.1f Calls: %d" % (
+        len(payload["files"]),
+        payload["decision"]["depth"],
+        payload["engines"].get("hunt", "?"),
+        payload["engines"].get("verify", "?"),
+        payload.get("minutes", 0.0),
+        payload["calls"]["count"],
+    ))
+    try:
+        classifier_status_value = payload.get("classifier_status")
+    except Exception:
+        classifier_status_value = None
+    if classifier_status_value is not None:
+        try:
+            if isinstance(classifier_status_value, dict):
+                classifier_engine = classifier_status_value.get(
+                    "engine", classifier_status_value.get(
+                        "classifier_engine", "?"))
+                classifier_state = classifier_status_value.get("status", "?")
+            elif (isinstance(classifier_status_value, (list, tuple))
+                    and len(classifier_status_value) == 2):
+                classifier_engine, classifier_state = classifier_status_value
+            elif isinstance(classifier_status_value, str):
+                classifier_engine = payload.get("classifier_engine", "?")
+                classifier_state = classifier_status_value
+            else:
+                classifier_engine, classifier_state = "?", classifier_status_value
+            header_line += " Classifier: %s %s" % (
+                classifier_engine, classifier_state)
+        except Exception:
+            pass
+    lines.append(header_line)
+    try:
+        _tokens_value = payload.get("tokens")
+    except Exception:
+        _tokens_value = None
+    if _tokens_value is not None:
+        try:
+            _tokens_text = _tokens_line(_tokens_value)
+        except Exception:
+            _tokens_text = None
+        if _tokens_text is not None:
+            lines.append(_tokens_text)
+    try:
+        _all_heads = [
+            item for item in (payload.get("findings") or [])
+            if isinstance(item, dict)
+            and ("group" not in item or item.get("group_head"))
+        ]
+    except Exception:
+        _all_heads = []
+    _code_blocks = [item for item in _all_heads if _is_code_finding(item)]
+    _fix_now, _lean, _separate = _proposed_counts(_code_blocks)
+    try:
+        _pin_fix_now = sum(
+            1 for item in _all_heads
+            if isinstance(item, dict)
+            and item.get("structure_pin") is True
+            and item.get("call") == "fix now"
+        )
+    except Exception:
+        _pin_fix_now = 0
+    _fix_now = _fix_now + _pin_fix_now
+    try:
+        _notes = sum(
+            1 for item in _all_heads
+            if isinstance(item, dict) and item.get("call") == "note"
+        )
+    except Exception:
+        _notes = 0
+    if _notes:
+        lines.append("Proposed: %d fix now, %d lean, %d separate task, %d notes" % (
+            _fix_now, _lean, _separate, _notes,
+        ))
+    else:
+        lines.append("Proposed: %d fix now, %d lean, %d separate task" % (
+            _fix_now, _lean, _separate,
+        ))
+    lines.append("Reason: %s" % payload["decision"]["reason"])
+    if payload.get("status") == "incomplete":
+        try:
+            nfail = len(payload.get("hunt_failures") or [])
+        except TypeError:
+            nfail = 0
+        try:
+            ntotal = len(payload.get("chunks") or [])
+        except TypeError:
+            ntotal = 0
+        if str(payload.get("hunt_mode") or "sweep") == "questions":
+            try:
+                pfail = len(payload.get("probe_failures") or [])
+            except TypeError:
+                pfail = 0
+            try:
+                pskip = len(payload.get("probe_skipped") or [])
+            except TypeError:
+                pskip = 0
+            try:
+                k = len([q for q in (payload.get("questions") or [])
+                         if isinstance(q, dict) and q.get("kept")])
+            except TypeError:
+                k = 0
+            lines.append(
+                "Status: incomplete (%d of %d ask calls failed; "
+                "%d of %d probes failed, %d skipped)" % (
+                    nfail, ntotal, pfail, k, pskip))
+        else:
+            lines.append("Status: incomplete (%d of %d hunt calls failed)" % (
+                nfail, ntotal))
+    if payload.get("budget_hit"):
+        lines.append("Budget hit: %s" % payload["budget_hit"])
+    try:
+        call_budget = payload.get("call_budget")
+    except Exception:
+        call_budget = None
+    if call_budget is not None:
+        try:
+            nfiles = len(payload.get("files") or [])
+        except TypeError:
+            nfiles = 0
+        lines.append("Call budget: %s (%s base, %s/file x %d files, ceiling %s)" % (
+            call_budget,
+            payload.get("call_budget_base", call_budget),
+            payload.get("calls_per_file", "?"),
+            nfiles,
+            payload.get("max_calls_ceiling", "?"),
+        ))
+    try:
+        minute_budget = payload.get("minute_budget")
+    except Exception:
+        minute_budget = None
+    if minute_budget is not None:
+        lines.append("Time budget: %s min (%s base, %s/file, ceiling %s)" % (
+            minute_budget,
+            payload.get("minute_budget_base", minute_budget),
+            payload.get("minutes_per_file", "?"),
+            payload.get("max_minutes_ceiling", "?"),
+        ))
+    try:
+        _history_dropped = int(payload.get("history_dropped") or 0)
+    except (TypeError, ValueError):
+        _history_dropped = 0
+    if _history_dropped > 0:
+        lines.append("History docs: %d finding(s) dropped (history_globs)" % (
+            _history_dropped,
+        ))
+    try:
+        _report_mode = str(payload.get("report_mode") or "hound")
+    except Exception:
+        _report_mode = "hound"
+    if _report_mode not in ("hound", "scout"):
+        _report_mode = "hound"
+    try:
+        _mode_hidden = list(payload.get("mode_hidden") or [])
+    except TypeError:
+        _mode_hidden = []
+    if _report_mode == "scout":
+        _hidden_test_doc = 0
+        _hidden_minor = 0
+        _hidden_unsure = 0
+        for _hidden_item in _mode_hidden:
+            try:
+                _hidden_kind = _hidden_item.get("kind") \
+                    if isinstance(_hidden_item, dict) else None
+            except Exception:
+                _hidden_kind = None
+            try:
+                _hidden_verdict = _hidden_item.get("verdict") \
+                    if isinstance(_hidden_item, dict) else None
+            except Exception:
+                _hidden_verdict = None
+            try:
+                _hidden_unsure_flag = bool(_hidden_item.get("unsure")) \
+                    if isinstance(_hidden_item, dict) else False
+            except Exception:
+                _hidden_unsure_flag = False
+            if _hidden_kind in ("test", "doc"):
+                _hidden_test_doc += 1
+            elif _hidden_verdict == "UNSURE" or _hidden_unsure_flag:
+                _hidden_unsure += 1
+            else:
+                _hidden_minor += 1
+        lines.append("Mode: scout (%d hidden: %d test/doc, "
+                     "%d minor without stakes, %d unsure)" % (
+                         len(_mode_hidden), _hidden_test_doc,
+                         _hidden_minor, _hidden_unsure,
+                     ))
+    else:
+        lines.append("Mode: hound")
+    lines.append("")
+    if str(payload.get("hunt_mode") or "sweep") == "questions":
+        lines.append("## Questions checked")
+        lines.append("")
+        try:
+            _questions = list(payload.get("questions") or [])
+        except TypeError:
+            _questions = []
+        try:
+            _findings = list(payload.get("findings") or [])
+        except TypeError:
+            _findings = []
+        _kept = [q for q in _questions if isinstance(q, dict) and q.get("kept")]
+        try:
+            _kept.sort(key=lambda q: (int(q.get("rank") or 0)
+                                      if str(q.get("rank") or "").lstrip("-").isdigit()
+                                      else 0))
+        except Exception:
+            pass
+        for _q in _kept:
+            try:
+                _rank = int(_q.get("rank") or 0)
+            except (TypeError, ValueError):
+                _rank = 0
+            _outcome = None
+            for _f in _findings:
+                try:
+                    if isinstance(_f, dict) and int(_f.get("question", -1)) == _rank:
+                        _outcome = str(_f.get("title", ""))
+                        break
+                except (TypeError, ValueError):
+                    continue
+            if _outcome is None:
+                _why = _q.get("no_defect_why")
+                if _why:
+                    _outcome = "no defect: %s" % _why
+                else:
+                    _outcome = str(_q.get("probe_status") or "")
+            lines.append("%d. %s:%s [risk %s] %s -> %s" % (
+                _rank, _q.get("file", ""), _q.get("line", ""),
+                _q.get("risk", ""), _q.get("q", ""), _outcome))
+        _dropped = [q for q in _questions if isinstance(q, dict)
+                    and not q.get("kept")]
+        try:
+            _cap = sum(1 for q in _dropped
+                       if str(q.get("dropped_reason") or "") == "cap")
+        except Exception:
+            _cap = 0
+        try:
+            _near = sum(1 for q in _dropped
+                        if str(q.get("dropped_reason") or "") == "near-duplicate")
+        except Exception:
+            _near = 0
+        try:
+            _triage = sum(1 for q in _dropped
+                          if str(q.get("dropped_reason") or "") == "triage")
+        except Exception:
+            _triage = 0
+        lines.append("Dropped: %d (cap %d, near-duplicate %d, triage %d)" % (
+            len(_dropped), _cap, _near, _triage))
+        try:
+            _siblings = [q for q in _questions if isinstance(q, dict)
+                         and q.get("source") == "sibling"]
+        except Exception:
+            _siblings = []
+        try:
+            _siblings_kept = sum(1 for q in _siblings if q.get("kept"))
+        except Exception:
+            _siblings_kept = 0
+        lines.append("Sibling claims: %d (kept %d)" % (
+            len(_siblings), _siblings_kept))
+        lines.append("")
+    _grouping = payload.get("grouping") or {}
+    if _grouping.get("ran"):
+        try:
+            _group_n = int(_grouping.get("findings", 0))
+        except (TypeError, ValueError):
+            _group_n = 0
+        try:
+            _group_g = int(_grouping.get("groups", 0))
+        except (TypeError, ValueError):
+            _group_g = 0
+        lines.append("Grouped: %d findings into %d" % (_group_n, _group_g))
+    lines.append("## Walk-through")
+    lines.append("")
+    lines.append("| file | + | - | chunk |")
+    lines.append("|---|---|---|---|")
+    for item in payload["files"]:
+        lines.append("| %s | %d | %d | %s |" % (
+            item["path"], item["added"], item["deleted"],
+            _chunk_of(item["path"], chunks),
+        ))
+    if not payload["files"]:
+        lines.append("| (empty range: no files changed) | | | |")
+    for number, entry in enumerate(payload.get("chunks") or [], 1):
+        related = (entry or {}).get("related") or {}
+        try:
+            items = int(related.get("items", 0) or 0)
+        except (TypeError, ValueError):
+            items = 0
+        if not items:
+            continue
+        try:
+            chars = int(related.get("chars", 0) or 0)
+        except (TypeError, ValueError):
+            chars = 0
+        by_rule = related.get("by_rule") or {}
+        parts = []
+        for rule in ("R1", "R2", "R3", "R4", "R5"):
+            if rule in by_rule:
+                try:
+                    parts.append("%s %d" % (rule, int(by_rule[rule])))
+                except (TypeError, ValueError):
+                    continue
+        rules_text = "/".join(parts)
+        if rules_text:
+            lines.append("chunk %d related: %d items, %s chars, rules %s" % (
+                number, items, "%s" % format(chars, ",d"), rules_text))
+        else:
+            lines.append("chunk %d related: %d items, %s chars" % (
+                number, items, "%s" % format(chars, ",d")))
+    lines.append("")
+    lines.append("## Documents")
+    lines.append("")
+    doc_map = payload.get("doc_verdicts") or {}
+    if doc_map:
+        for doc_path in sorted(doc_map):
+            entry = doc_map.get(doc_path) or {}
+            lines.append("- %s: %s (score %s; %s; %s)" % (
+                doc_path,
+                entry.get("kind", "prose"),
+                entry.get("score", 0),
+                ", ".join(entry.get("signals") or []) or "no signals",
+                entry.get("why", ""),
+            ))
+    else:
+        lines.append("(none)")
+    lines.append("")
+
+    def _render_block(severity_label, finding):
+        is_code = _is_code_finding(finding)
+        title_suffix = ""
+        if not is_code and finding.get("origin") == "pre-existing":
+            title_suffix = " (pre-existing)"
+        if _report_mode == "hound" and (
+                finding.get("verdict") == "UNSURE"
+                or finding.get("unsure")):
+            title_suffix += " (unsure)"
+        _sites_suffix = ""
+        try:
+            _also_entries = finding.get("also") or []
+        except Exception:
+            _also_entries = []
+        try:
+            if _also_entries:
+                _n = 1 if _is_code_finding(finding) else 0
+                for _entry in _also_entries:
+                    if not isinstance(_entry, dict):
+                        continue
+                    try:
+                        _k = _entry.get("kind")
+                    except Exception:
+                        _k = None
+                    if _k is None or _k == "code":
+                        _n += 1
+                if _n > 1:
+                    _sites_suffix = " (%d sites)" % _n
+        except Exception:
+            _sites_suffix = ""
+        lines.append("### %s: %s%s%s%s" % (
+            severity_label, finding.get("title", ""),
+            _capped_note(finding) if is_code else "",
+            title_suffix,
+            _sites_suffix,
+        ))
+        lines.append("")
+        lines.append("%s:%s-%s" % (
+            finding.get("file", ""),
+            finding.get("line_start", ""),
+            finding.get("line_end", ""),
+        ))
+        lines.append("")
+        lines.append(str(finding.get("body", "")))
+        lines.append("")
+        lines.append("Trigger: %s" % finding.get("trigger", ""))
+        lines.append("")
+        lines.append("Evidence: %s" % ", ".join(
+            finding.get("evidence", "") if isinstance(
+                finding.get("evidence"), list)
+            else [str(finding.get("evidence"))]))
+        try:
+            _tracked_row = finding.get("tracked_row")
+        except Exception:
+            _tracked_row = None
+        if _tracked_row:
+            lines.append("Tracked: backlog %s" % _tracked_row)
+        try:
+            _reverses = finding.get("reverses") or []
+        except Exception:
+            _reverses = []
+        if isinstance(_reverses, list) and _reverses:
+            for _entry in _reverses:
+                if not isinstance(_entry, dict):
+                    continue
+                _line = (
+                    "Reverses: the earlier pass's finding %s \"%s\" "
+                    "(review %s); the asks conflict." % (
+                        _entry.get("fp", ""),
+                        _entry.get("title", ""),
+                        _entry.get("review", ""),
+                    ))
+                if _tracked_row:
+                    _line += " Root: backlog %s." % _tracked_row
+                else:
+                    _line += (" Look for the shared root (a backlog row, "
+                              "or a rule two places disagree on).")
+                lines.append(_line)
+        verdict = finding.get("verdict", "")
+        if finding.get("unsure"):
+            lines.append("Verdict: UNSURE (needs a human look)")
+            if finding.get("unsure_why"):
+                lines.append("Why unsure: %s" % finding["unsure_why"])
+        elif verdict:
+            lines.append("Verdict: %s" % verdict)
+        call_line = _call_line(finding)
+        if call_line:
+            lines.append(call_line)
+        if finding.get("why_call"):
+            lines.append("Why: %s" % finding["why_call"])
+        for entry in (finding.get("also") or []):
+            if not isinstance(entry, dict):
+                continue
+            also_line = "Also: %s %s:%s %s" % (
+                entry.get("severity", ""),
+                entry.get("file", ""),
+                entry.get("line_start", ""),
+                entry.get("title", ""),
+            )
+            if entry.get("origin") == "pre-existing":
+                also_line += " (pre-existing)"
+            try:
+                _entry_trigger = entry.get("trigger") or ""
+            except Exception:
+                _entry_trigger = ""
+            if _entry_trigger:
+                try:
+                    also_line += " - trigger: %s" % str(_entry_trigger)
+                except Exception:
+                    pass
+            lines.append(also_line)
+        lines.append("")
+
+    by_severity = {name: [] for name in SEVERITY_ORDER}
+    pre_existing = []
+    for finding in payload["findings"]:
+        if "group" in finding and not finding.get("group_head"):
+            continue
+        _shown_sev = _shown_severity(finding)
+        if "kind" in finding and finding["kind"] == "doc":
+            continue
+        elif "kind" in finding and finding["kind"] == "test":
+            if _shown_sev not in ("Critical", "Major"):
+                continue
+        elif "kind" in finding and finding["kind"] != "code":
+            continue
+        if _is_code_finding(finding) and _head_is_preexisting(finding):
+            pre_existing.append(finding)
+            continue
+        by_severity.setdefault(_shown_sev, []).append(finding)
+    # Unknown severities (should not happen after clamping) trail last.
+    ordered = [(name, by_severity.get(name, [])) for name in SEVERITY_ORDER]
+    extra = [key for key in by_severity if key not in SEVERITY_ORDER]
+    for key in extra:
+        ordered.append((key, by_severity[key]))
+
+    for severity, group in ordered:
+        lines.append("## %s" % severity)
+        lines.append("")
+        if not group:
+            lines.append("(none)")
+            lines.append("")
+            continue
+        for finding in group:
+            _render_block(severity, finding)
+
+    lines.append("## Pre-existing (not from this change)")
+    lines.append("")
+    try:
+        _rank = {name: index for index, name in enumerate(SEVERITY_ORDER)}
+    except Exception:
+        _rank = {}
+    try:
+        pre_existing.sort(
+            key=lambda item: _rank.get(_shown_severity(item), -1),
+            reverse=True,
+        )
+    except Exception:
+        pass
+    if not pre_existing:
+        lines.append("(none)")
+        lines.append("")
+    elif payload.get("pre_existing") == "on":
+        try:
+            _new_pre = [item for item in pre_existing
+                        if not (isinstance(item, dict)
+                                and item.get("repeat_of"))]
+        except Exception:
+            _new_pre = list(pre_existing)
+        try:
+            _repeat_pre = [item for item in pre_existing
+                           if isinstance(item, dict)
+                           and item.get("repeat_of")]
+        except Exception:
+            _repeat_pre = []
+        for finding in _new_pre:
+            lines.append("- %s: %s (%s:%s)" % (
+                _shown_severity(finding), finding.get("title", ""),
+                finding.get("file", ""), finding.get("line_start", ""),
+            ))
+        if _repeat_pre:
+            try:
+                _crit = sum(1 for item in _repeat_pre
+                            if _shown_severity(item) == "Critical")
+            except Exception:
+                _crit = 0
+            try:
+                _maj = sum(1 for item in _repeat_pre
+                           if _shown_severity(item) == "Major")
+            except Exception:
+                _maj = 0
+            try:
+                _minor = sum(1 for item in _repeat_pre
+                             if _shown_severity(item) == "Minor")
+            except Exception:
+                _minor = 0
+            try:
+                _ids = sorted(
+                    {str(item.get("repeat_of", "")) for item in _repeat_pre
+                     if isinstance(item, dict) and item.get("repeat_of")},
+                    reverse=True,
+                )
+            except Exception:
+                _ids = []
+            lines.append("Already logged (%d): %d Critical, %d Major, %d Minor, first seen in %s" % (
+                len(_repeat_pre), _crit, _maj, _minor, ", ".join(_ids),
+            ))
+        lines.append("Full text: .radarhound/pre-existing.md")
+        lines.append("")
+    else:
+        for finding in pre_existing:
+            _render_block(_shown_severity(finding), finding)
+
+    lines.append("## Tests and docs")
+    lines.append("")
+    _td_heads = []
+    for finding in payload["findings"]:
+        if "group" in finding and not finding.get("group_head"):
+            continue
+        if finding.get("kind") not in ("test", "doc"):
+            continue
+        _td_shown = _shown_severity(finding)
+        if finding.get("kind") == "test" and _td_shown in ("Critical", "Major"):
+            continue
+        _td_heads.append(finding)
+    if not _td_heads:
+        lines.append("(none)")
+    else:
+        _td_tests = [item for item in _td_heads
+                     if item.get("kind") == "test"]
+        _td_docs = [item for item in _td_heads
+                    if item.get("kind") == "doc"]
+        for finding in _td_tests:
+            _td_sev = _shown_severity(finding)
+            try:
+                _td_count = len(finding.get("also") or [])
+            except TypeError:
+                _td_count = 0
+            _td_line = "- %s %s:%s %s" % (
+                _td_sev,
+                finding.get("file", ""),
+                finding.get("line_start", ""),
+                finding.get("title", ""),
+            )
+            if _td_count:
+                _td_line += " (+%d similar)" % _td_count
+            if finding.get("origin") == "pre-existing":
+                _td_line += " (pre-existing)"
+            lines.append(_td_line)
+        if _td_docs:
+            lines.append(
+                "- doc: %d plan/report wording mismatch(es) "
+                "(lowest priority)" % len(_td_docs))
+            for finding in _td_docs:
+                _doc_sev = _shown_severity(finding)
+                try:
+                    _doc_count = len(finding.get("also") or [])
+                except TypeError:
+                    _doc_count = 0
+                _doc_line = "  - %s %s:%s %s" % (
+                    _doc_sev,
+                    finding.get("file", ""),
+                    finding.get("line_start", ""),
+                    finding.get("title", ""),
+                )
+                if _doc_count:
+                    _doc_line += " (+%d similar)" % _doc_count
+                if finding.get("origin") == "pre-existing":
+                    _doc_line += " (pre-existing)"
+                lines.append(_doc_line)
+    lines.append("")
+    lines.append("## Still open")
+    lines.append("")
+    _still = list(payload.get("still_open") or [])
+    _carried = list(payload.get("carried") or [])
+    if _still or _carried:
+        for finding in _still:
+            lines.append("- %s (%s:%s)" % (
+                finding.get("title", ""),
+                finding.get("file", ""),
+                finding.get("line_start", ""),
+            ))
+        for finding in _carried:
+            lines.append("- %s (%s:%s) (carried from an earlier review, not re-checked in this range)" % (
+                finding.get("title", ""),
+                finding.get("file", ""),
+                finding.get("line_start", ""),
+            ))
+    else:
+        lines.append("(none)")
+    lines.append("")
+    lines.append("## Tracked in the backlog")
+    lines.append("")
+    _tracked = list(payload.get("tracked") or [])
+    if _tracked:
+        for finding in _tracked:
+            _line = "- %s (%s:%s) -> backlog %s" % (
+                finding.get("title", ""),
+                finding.get("file", ""),
+                finding.get("line_start", ""),
+                finding.get("tracked_row", ""),
+            )
+            try:
+                _tracked_reverses = finding.get("reverses") or []
+            except Exception:
+                _tracked_reverses = []
+            if isinstance(_tracked_reverses, list) and _tracked_reverses:
+                _first = _tracked_reverses[0] if isinstance(
+                    _tracked_reverses[0], dict) else {}
+                _line += "; reverses %s, root backlog %s" % (
+                    _first.get("fp", ""),
+                    finding.get("tracked_row", ""),
+                )
+            lines.append(_line)
+    else:
+        lines.append("(none)")
+    lines.append("")
+    lines.append("## Reverses an earlier pass")
+    lines.append("")
+    try:
+        _reversing = [
+            item for item in (payload.get("findings") or [])
+            if isinstance(item, dict) and item.get("reverses")
+            and not item.get("tracked_row")
+        ]
+    except Exception:
+        _reversing = []
+    if _reversing:
+        for finding in _reversing:
+            try:
+                _entries = finding.get("reverses") or []
+            except Exception:
+                _entries = []
+            if isinstance(_entries, list) and _entries:
+                for _entry in _entries:
+                    if not isinstance(_entry, dict):
+                        continue
+                    lines.append("- %s (%s:%s) reverses %s" % (
+                        finding.get("title", ""),
+                        finding.get("file", ""),
+                        finding.get("line_start", ""),
+                        _entry.get("fp", ""),
+                    ))
+            else:
+                lines.append("- %s (%s:%s) reverses %s" % (
+                    finding.get("title", ""),
+                    finding.get("file", ""),
+                    finding.get("line_start", ""),
+                    "",
+                ))
+    else:
+        lines.append("(none)")
+    lines.append("")
+    lines.append("## Suppressed (declined before)")
+    lines.append("")
+    if payload["suppressed"]:
+        for finding in payload["suppressed"]:
+            lines.append("- %s (%s:%s)" % (
+                finding.get("title", ""),
+                finding.get("file", ""),
+                finding.get("line_start", ""),
+            ))
+    else:
+        lines.append("(none)")
+    lines.append("")
+    lines.append("## Refuted by the verifier")
+    lines.append("")
+    if payload.get("refuted"):
+        for entry in payload["refuted"]:
+            finding = entry.get("finding", entry)
+            reason = entry.get("reason", "")
+            lines.append("- %s (%s:%s): %s" % (
+                finding.get("title", ""),
+                finding.get("file", ""),
+                finding.get("line_start", ""),
+                reason,
+            ))
+    else:
+        lines.append("(none)")
+    lines.append("")
+    lines.append("## Record your verdicts")
+    lines.append("")
+    try:
+        _shown_for_verdicts = list(payload.get("findings") or [])
+    except TypeError:
+        _shown_for_verdicts = []
+    _shown_for_verdicts = [
+        item for item in _shown_for_verdicts if isinstance(item, dict)]
+    if _shown_for_verdicts:
+        for finding in _shown_for_verdicts:
+            lines.append(
+                "rh feedback %s accept|decline|fixed "
+                "--reason \"...\"   # %s" % (
+                    finding.get("fp", ""),
+                    finding.get("title", ""),
+                ))
+    else:
+        lines.append("(none)")
+    lines.append("")
+    _tbp = list(payload.get("time_by_pass") or [])
+    if _tbp:
+        lines.append("## Time by pass")
+        lines.append("")
+        lines.append("| Pass | Calls | Engine minutes |")
+        lines.append("|---|---|---|")
+        for _row in _tbp:
+            try:
+                _mins = float(_row.get("minutes", 0.0))
+            except (TypeError, ValueError):
+                _mins = 0.0
+            try:
+                _ncalls = int(_row.get("calls", 0))
+            except (TypeError, ValueError):
+                _ncalls = 0
+            lines.append("| %s | %d | %.1f |" % (_row.get("pass", "?"), _ncalls, _mins))
+        try:
+            _wall = float(payload.get("minutes", 0.0))
+        except (TypeError, ValueError):
+            _wall = 0.0
+        lines.append("Wall minutes: %.1f. Engine minutes add up to more than wall time when calls run in parallel." % _wall)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_review(reviews_dir, review_id, payload, chunks, scope):
+    """Write ``<id>.json`` + ``<id>.md``; return ``(json_path, md_path)``."""
+    reviews = Path(reviews_dir)
+    reviews.mkdir(parents=True, exist_ok=True)
+    json_path = reviews / (review_id + ".json")
+    json_path.write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    md_path = reviews / (review_id + ".md")
+    md_path.write_text(
+        render_markdown(payload, chunks, scope), encoding="utf-8")
+    return str(json_path), str(md_path)

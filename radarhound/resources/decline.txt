@@ -1,0 +1,1 @@
+declin|not a bug|noise|intentional|by design|won.?t fix|false positive|not applicable|no change needed|not an issue|already handled|out of scope|skip(ping|ped)? this|disagree

@@ -1,0 +1,134 @@
+"""Review-bot history import: split, filters, idempotency (B2)."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from radarhound import botimport as botimport_mod
+from radarhound import feedback as feedback_mod
+from radarhound.cli import main
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _make_repo():
+    repo = Path(tempfile.mkdtemp(prefix="rh-test-import-")).resolve()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "RH Test")
+    _git(repo, "config", "user.email", "rh-test@example.com")
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "base.txt")
+    _git(repo, "commit", "-m", "base")
+    return repo
+
+
+def _finding(sev, title, human, resolved=False, body="", path="a.py"):
+    return {
+        "sev": sev, "file": path, "title": title, "human": human,
+        "bot_replies": 0, "resolved": resolved, "body": body,
+    }
+
+
+def _entry(repo, mr, findings):
+    return {
+        "repo": repo, "mr": mr, "state": "merged",
+        "created": "2026-01-01", "title": "MR %d" % mr, "desc": "",
+        "files": [], "findings": findings,
+    }
+
+
+class ImportTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = _make_repo()
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+        self.old_cwd = Path.cwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, self.old_cwd)
+        self.assertEqual(main(["init"]), 0)
+        self.data = self.repo / "history.jsonl"
+        self.data.write_text("\n".join([
+            json.dumps(_entry("app", 301, [
+                _finding("Major", "Double charge", "Declined: by design",
+                         path="app/pay.py"),
+                _finding("Major", "Missing flush",
+                         "looks good, changed this line in version 2",
+                         body="The flush is missing.",
+                         path="app/sync.py"),
+                _finding("Minor", "Typo here", "", path="app/ui.py"),
+                _finding("Trivial", "Nit", "", path="app/ui.py"),
+            ])),
+            json.dumps(_entry("other", 302, [
+                _finding("Major", "Other repo", "Declined: noise"),
+            ])),
+            json.dumps(_entry("app", 300, [
+                _finding("Major", "Old one", "Declined: noise"),
+            ])),
+        ]) + "\n", encoding="utf-8")
+
+    def _kinds(self):
+        return sorted(
+            item["kind"] for item in feedback_mod.load_feedback(self.repo))
+
+    def test_decline_split_and_reason_and_source(self):
+        summary = botimport_mod.import_file(
+            self.repo, str(self.data), repo="app", since=301)
+        self.assertEqual(summary["added"], 2)
+        self.assertEqual(summary["unconfirmed"], 1)
+        self.assertEqual(summary["skipped"], 1)
+        self.assertEqual(self._kinds(), ["bot_accepted", "bot_declined"])
+        items = {item["kind"]: item
+                 for item in feedback_mod.load_feedback(self.repo)}
+        declined = items["bot_declined"]
+        self.assertEqual(declined["reason"], "Declined: by design")
+        self.assertEqual(declined["source"], "app!301#0")
+        accepted = items["bot_accepted"]
+        self.assertEqual(accepted["source"], "app!301#1")
+        self.assertEqual(accepted["body"], "The flush is missing.")
+        self.assertEqual(accepted["reason"], "")
+
+    def test_since_before_filters(self):
+        summary = botimport_mod.import_file(
+            self.repo, str(self.data), repo="app", since=301, before=302)
+        self.assertEqual(summary["added"], 2)
+        shutil.rmtree(str(self.repo / ".radarhound" / "memory"),
+                      ignore_errors=True)
+        (self.repo / ".radarhound" / "memory").mkdir(parents=True)
+        summary = botimport_mod.import_file(
+            self.repo, str(self.data), repo="app", since=302)
+        self.assertEqual(summary["added"], 0)
+
+    def test_second_import_adds_nothing(self):
+        first = botimport_mod.import_file(
+            self.repo, str(self.data), repo="app", since=301)
+        second = botimport_mod.import_file(
+            self.repo, str(self.data), repo="app", since=301)
+        self.assertEqual(first["added"], 2)
+        self.assertEqual(second["added"], 0)
+        self.assertEqual(
+            len(feedback_mod.load_feedback(self.repo)), 2)
+
+    def test_cli_learn_import(self):
+        self.assertEqual(
+            main(["learn", "--import-history", str(self.data),
+                  "--repo", "app", "--since", "301"]), 0)
+        self.assertEqual(
+            len(feedback_mod.load_feedback(self.repo)), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

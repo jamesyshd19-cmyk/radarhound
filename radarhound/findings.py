@@ -1,0 +1,440 @@
+"""Findings store: fingerprints plus ``findings.jsonl`` (B1b, B2 lessons).
+
+Fingerprint = sha1(file + "|" + normalised title (lowercase, words
+only) + "|" + sha1 of the stripped text of ``line_start`` in the head
+snapshot), first 16 hex. ``findings.jsonl`` holds one record per
+fingerprint: ``{fp, status, first_review, last_review, severity, file,
+line_start, title, body, anchor_text, anchor_sha1, history}`` and is
+rewritten atomically.
+
+A new finding with a known fp: ``declined`` -> suppressed (listed in
+the review under ``suppressed``); ``open`` -> shown as "still open";
+``accepted``/``fixed`` -> raised again as a regression. After a review,
+every ``open`` finding in a file changed by this review whose
+fingerprint did not recur and whose ``anchor_text`` no longer appears as
+any stripped line of that file in the head snapshot -> ``fixed``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+STORE_FILE = ".radarhound/findings.jsonl"
+
+STATUSES = ("open", "accepted", "declined", "fixed")
+
+
+def normalize_title(title):
+    """Lowercase a title down to its words (joined by one space)."""
+    return " ".join(re.findall(r"[a-z0-9]+", str(title or "").lower()))
+
+
+_SEVERITY_RANK = {"Minor": 0, "Major": 1, "Critical": 2}
+
+
+def propose_call(finding):
+    """Return the triage call for a verified finding (B10, B35a).
+
+    ``"note"`` for ``kind`` in (``"test"``, ``"doc"``), before the
+    origin check (a pre-existing test or doc note is still a note);
+    ``"separate task"`` when the defect predates the change;
+    ``"fix now"`` when money, stock or data is at stake or the
+    failure is silent; ``"lean"`` only for a rare, visible,
+    no-stakes finding. Any ``None`` input falls through to
+    ``"fix now"`` (never guess lean).
+    """
+    try:
+        kind = finding.get("kind") if isinstance(finding, dict) else None
+    except Exception:
+        kind = None
+    if kind in ("test", "doc"):
+        return "note"
+    try:
+        origin = finding.get("origin") if isinstance(finding, dict) else None
+    except Exception:
+        origin = None
+    try:
+        stakes = finding.get("stakes") if isinstance(finding, dict) else None
+    except Exception:
+        stakes = None
+    try:
+        visible = finding.get("visible") if isinstance(finding, dict) else None
+    except Exception:
+        visible = None
+    try:
+        likelihood = finding.get("likelihood") if isinstance(finding, dict) else None
+    except Exception:
+        likelihood = None
+    if origin == "pre-existing":
+        return "separate task"
+    if stakes in ("money", "stock", "data") or visible is False:
+        return "fix now"
+    if likelihood == "rare":
+        return "lean"
+    return "fix now"
+
+
+def capped_severity(finding):
+    """Return the shown severity after the rarity cap (B10).
+
+    A ``Critical`` or ``Major`` that is ``rare``, has ``none`` stakes
+    and is ``visible`` is shown as ``Minor``. Anything else (including
+    test/doc kinds and any ``None`` input) is returned unchanged.
+    """
+    try:
+        finding_map = finding if isinstance(finding, dict) else {}
+        severity = finding_map.get("severity")
+        kind = finding_map.get("kind")
+        likelihood = finding_map.get("likelihood")
+        stakes = finding_map.get("stakes")
+        visible = finding_map.get("visible")
+    except Exception:
+        return finding.get("severity") if isinstance(finding, dict) else None
+    if severity not in ("Critical", "Major"):
+        return severity
+    if kind in ("test", "doc"):
+        return severity
+    if likelihood == "rare" and stakes == "none" and visible is True:
+        return "Minor"
+    return severity
+
+
+def annotate_calls(findings):
+    """Set ``call``/``severity_raw``/``severity`` on each finding (B10).
+
+    Runs once over ``kept`` right after ``run_verify`` returns, before
+    ``apply_review`` and the group pass, so the folded findings already
+    carry the fields.
+    """
+    for finding in findings or []:
+        if not isinstance(finding, dict):
+            continue
+        raw = finding.get("severity")
+        finding["severity_raw"] = raw
+        finding["severity"] = capped_severity(finding)
+        finding["call"] = propose_call(finding)
+    return findings
+
+
+def dedupe(findings):
+    """Merge duplicate findings; return ``(kept, merged_count)``.
+
+    Two findings are duplicates when they cite the same file and (a)
+    same ``line_start`` and same ``normalize_title``, or (b)
+    ``|line_start| <= 2`` and the word sets of their normalised titles
+    have Jaccard >= 0.6. The kept one is the first in hunt order; it
+    takes the union of both evidence lists (order kept, no repeats)
+    and the higher severity (Critical > Major > Minor).
+    """
+    kept = []
+    merged = 0
+    for finding in list(findings or []):
+        try:
+            line = int(finding.get("line_start", 0))
+        except (TypeError, ValueError):
+            line = 0
+        words = set(normalize_title(finding.get("title", "")).split())
+        match = None
+        for existing in kept:
+            if str(existing.get("file", "")) != str(finding.get("file", "")):
+                continue
+            try:
+                eline = int(existing.get("line_start", 0))
+            except (TypeError, ValueError):
+                eline = 0
+            ewords = set(
+                normalize_title(existing.get("title", "")).split())
+            if line == eline and words == ewords and words:
+                # Same line and same title words (a); empty titles do
+                # not merge unless the Jaccard path below agrees.
+                match = existing
+                break
+            if not words and not ewords:
+                if line == eline:
+                    match = existing
+                    break
+                continue
+            if abs(line - eline) <= 2:
+                if not words or not ewords:
+                    continue
+                inter = len(words & ewords)
+                union = len(words | ewords)
+                if union and inter / union >= 0.6:
+                    match = existing
+                    break
+                if line == eline and words == ewords:
+                    match = existing
+                    break
+        if match is None:
+            kept.append(dict(finding))
+            continue
+        merged += 1
+        seen = set()
+        union_ev = []
+        for item in list(match.get("evidence") or []) + list(
+                finding.get("evidence") or []):
+            if item not in seen:
+                seen.add(item)
+                union_ev.append(item)
+        match["evidence"] = union_ev
+        try:
+            rank_old = _SEVERITY_RANK.get(
+                str(match.get("severity", "")), 0)
+        except Exception:
+            rank_old = 0
+        try:
+            rank_new = _SEVERITY_RANK.get(
+                str(finding.get("severity", "")), 0)
+        except Exception:
+            rank_new = 0
+        if rank_new > rank_old:
+            match["severity"] = finding.get("severity")
+    return kept, merged
+
+
+def anchor_for(snapshot_dir, file_path, line_start):
+    """Return ``(anchor_text, anchor_sha1)`` for a finding location.
+
+    The stripped text of ``line_start`` (1-based) in the head snapshot;
+    ``("", sha1(""))`` when the file or line cannot be read.
+    """
+    try:
+        number = int(line_start)
+    except (TypeError, ValueError):
+        number = 0
+    text = ""
+    if number >= 1:
+        try:
+            lines = (Path(snapshot_dir) / str(file_path)).read_text(
+                encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        if 1 <= number <= len(lines):
+            text = lines[number - 1].strip()
+    digest = hashlib.sha1(text.encode("utf-8")).hexdigest()
+    return text, digest
+
+
+def fingerprint(file_path, title, anchor_text):
+    """Return the 16-hex fingerprint for a finding."""
+    anchor_sha1 = hashlib.sha1(
+        str(anchor_text or "").encode("utf-8")).hexdigest()
+    base = "%s|%s|%s" % (file_path, normalize_title(title), anchor_sha1)
+    return hashlib.sha1(base.encode("utf-8")).hexdigest()[:16]
+
+
+def load_store(path):
+    """Load the findings store ({} when missing). Blank lines skipped."""
+    store_path = Path(path)
+    if not store_path.exists():
+        return {}
+    store = {}
+    for line in store_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if isinstance(record, dict) and record.get("fp"):
+            store[record["fp"]] = record
+    return store
+
+
+def save_store(path, store):
+    """Rewrite the store atomically (one JSON record per line)."""
+    store_path = Path(path)
+    if store_path.parent and str(store_path.parent) not in ("", "."):
+        store_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = store_path.with_name(store_path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        for fp in sorted(store):
+            handle.write(json.dumps(store[fp]) + "\n")
+    os.replace(tmp, store_path)
+
+
+def snapshot_lines(snapshot_dir, file_path):
+    """Stripped lines of a snapshot file ([] when unreadable)."""
+    try:
+        text = (Path(snapshot_dir) / str(file_path)).read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line.strip() for line in text.splitlines()]
+
+
+def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, carry_from=None, earlier_reviews=None):
+    """Fold one review's findings into the store.
+
+    Returns ``{"findings": shown, "suppressed": [...],
+    "still_open": [...]}`` where ``shown`` are the findings to report
+    (each with its ``fp``; regressions carry ``"regression": True``),
+    ``suppressed`` the declined ones, and ``still_open`` the recurring
+    open ones. Persists the updated store atomically. When carry_from (a set of earlier review ids) is given, also returns carried open records this run did not see.
+    When earlier_reviews (a set of earlier review ids) is given, a new
+    finding near a fixed-or-declined earlier record of the same file
+    carries ``reverses`` (B31).
+    """
+    store = load_store(store_path)
+    scope_set = {str(path) for path in scope_paths}
+    shown = []
+    suppressed = []
+    still_open = []
+    seen = set()
+
+    def clean_lessons(value):
+        if not isinstance(value, list):
+            return []
+        return sorted({
+            str(item).strip() for item in value
+            if isinstance(item, str) and str(item).strip()
+        })
+
+    for finding in findings or []:
+        file_path = str(finding.get("file", ""))
+        try:
+            line_start = int(finding.get("line_start", 0))
+        except (TypeError, ValueError):
+            line_start = 0
+        anchor_text, anchor_sha1 = anchor_for(
+            snapshot_dir, file_path, line_start)
+        fp = fingerprint(file_path, finding.get("title", ""), anchor_text)
+        seen.add(fp)
+        incoming_lessons = clean_lessons(finding.get("lessons"))
+        record = store.get(fp)
+        if record is None:
+            record = {
+                "fp": fp,
+                "status": "open",
+                "first_review": review_id,
+                "last_review": review_id,
+                "severity": finding.get("severity"),
+                "severity_raw": finding.get("severity_raw", finding.get("severity")),
+                "file": file_path,
+                "line_start": line_start,
+                "title": finding.get("title"),
+                "body": finding.get("body"),
+                "anchor_text": anchor_text,
+                "anchor_sha1": anchor_sha1,
+                "lessons": incoming_lessons,
+                "history": [{"review": review_id, "event": "raised"}],
+                "origin": finding.get("origin"),
+                "stakes": finding.get("stakes"),
+                "visible": finding.get("visible"),
+                "likelihood": finding.get("likelihood"),
+                "cost": finding.get("cost"),
+                "why_call": finding.get("why_call"),
+                "call": finding.get("call"),
+            }
+            try:
+                _earlier = set(earlier_reviews) if earlier_reviews is not None else None
+            except TypeError:
+                _earlier = None
+            _reverses = []
+            if _earlier is not None:
+                for _old_fp, _old in store.items():
+                    try:
+                        if _old.get("status") not in ("fixed", "declined"):
+                            continue
+                        if str(_old.get("file", "")) != file_path:
+                            continue
+                        try:
+                            _old_line = int(_old.get("line_start", 0))
+                        except (TypeError, ValueError):
+                            continue
+                        if abs(_old_line - line_start) > 20:
+                            continue
+                        _history = _old.get("history") or []
+                        _seen_earlier = False
+                        for _item in _history:
+                            if (isinstance(_item, dict)
+                                    and _item.get("review") in _earlier):
+                                _seen_earlier = True
+                                break
+                        if not _seen_earlier:
+                            continue
+                    except Exception:
+                        continue
+                    _reverses.append({
+                        "fp": _old_fp,
+                        "title": _old.get("title"),
+                        "review": _old.get("last_review"),
+                    })
+            store[fp] = record
+            reported = dict(finding)
+            reported["fp"] = fp
+            reported["lessons"] = incoming_lessons
+            if _reverses:
+                reported["reverses"] = _reverses
+                record["reverses"] = [entry["fp"] for entry in _reverses]
+            shown.append(reported)
+            continue
+        record["last_review"] = review_id
+        record["severity"] = finding.get("severity")
+        record["severity_raw"] = finding.get("severity_raw", finding.get("severity"))
+        record["file"] = file_path
+        record["line_start"] = line_start
+        record["title"] = finding.get("title")
+        record["body"] = finding.get("body")
+        record["anchor_text"] = anchor_text
+        record["anchor_sha1"] = anchor_sha1
+        record["origin"] = finding.get("origin")
+        record["stakes"] = finding.get("stakes")
+        record["visible"] = finding.get("visible")
+        record["likelihood"] = finding.get("likelihood")
+        record["cost"] = finding.get("cost")
+        record["why_call"] = finding.get("why_call")
+        record["call"] = finding.get("call")
+        merged = sorted(set(record.get("lessons") or []) | set(incoming_lessons))
+        record["lessons"] = merged
+        status = record.get("status", "open")
+        reported = dict(finding)
+        reported["fp"] = fp
+        reported["lessons"] = merged
+        if status == "declined":
+            record["history"].append(
+                {"review": review_id, "event": "suppressed"})
+            suppressed.append(reported)
+        elif status == "open":
+            record["history"].append(
+                {"review": review_id, "event": "still open"})
+            still_open.append(reported)
+            shown.append(reported)
+        else:  # accepted | fixed -> raised again as a regression
+            record["history"].append(
+                {"review": review_id, "event": "regression"})
+            reported["regression"] = True
+            shown.append(reported)
+
+    # Fixed detection: an open finding in a file changed by this review
+    # that did not recur and whose anchor is gone from that file.
+    for fp, record in store.items():
+        if fp in seen or record.get("status") != "open":
+            continue
+        if str(record.get("file")) not in scope_set:
+            continue
+        anchor_text = record.get("anchor_text") or ""
+        if anchor_text == "":
+            continue
+        if anchor_text not in snapshot_lines(snapshot_dir, record.get("file")):
+            record["status"] = "fixed"
+            record["last_review"] = review_id
+            record["history"].append(
+                {"review": review_id, "event": "fixed"})
+
+    carried = []
+    if carry_from is not None:
+        want = set(carry_from)
+        for fp, record in store.items():
+            if fp in seen or record.get("status") != "open":
+                continue
+            hist = record.get("history") or []
+            for item in hist:
+                if isinstance(item, dict) and item.get("review") in want:
+                    carried.append(dict(record))
+                    break
+
+    save_store(store_path, store)
+    return {"findings": shown, "suppressed": suppressed,
+            "still_open": still_open, "carried": carried}

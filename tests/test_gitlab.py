@@ -1,0 +1,318 @@
+"""GitLab learning: parse, matcher, misses, idempotency (B2)."""
+
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from radarhound import feedback as feedback_mod
+from radarhound import findings as findings_mod
+from radarhound import gitlab as gitlab_mod
+from radarhound import lessons as lessons_mod
+from radarhound.cli import main
+from radarhound.engines import register, unregister
+from radarhound.engines.fake import FakeEngine
+
+
+PROJECT = "acme/shop-app"
+
+FP_PAIRED = "a" * 16
+FP_MARKER = "b" * 16
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _make_repo():
+    repo = Path(tempfile.mkdtemp(prefix="rh-test-gitlab-")).resolve()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "RH Test")
+    _git(repo, "config", "user.email", "rh-test@example.com")
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "base.txt")
+    _git(repo, "commit", "-m", "base")
+    return repo
+
+
+def _bot_note(note_id, body, path="app/pay.py", line=42,
+             user="reviewbot"):
+    return {
+        "id": note_id, "type": "DiffNote", "body": body,
+        "author": {"username": user}, "system": False,
+        "position": {"new_path": path, "new_line": line},
+    }
+
+
+def _reply(note_id, body, user="dev-alice", system=False):
+    return {
+        "id": note_id, "type": None, "body": body,
+        "author": {"username": user}, "system": system,
+    }
+
+
+class FakeClient:
+    """Canned GlabClient: MR + two discussion pages."""
+
+    def __init__(self, discussions_page2):
+        self.discussions_page2 = discussions_page2
+        self.paths = []
+
+    def api(self, path):
+        self.paths.append(path)
+        if "merge_requests/10" in path and "discussions" not in path:
+            return {"source_branch": "feat-x"}
+        if "discussions" in path:
+            match = re.search(r"[?&]page=(\d+)", path)
+            if match is not None and int(match.group(1)) == 1:
+                return [_human_note(n) for n in range(100)]
+            return self.discussions_page2
+        raise AssertionError("unexpected path: %s" % path)
+
+
+def _human_note(n):
+    return {
+        "id": 1000 + n,
+        "notes": [{
+            "id": 2000 + n, "type": None, "body": "LGTM %d" % n,
+            "author": {"username": "human%d" % n}, "system": False,
+        }],
+    }
+
+
+def _page2():
+    matched_body = (
+        "**Avoid double charging the wallet**\n\n"
+        "Major: the refund path charges the wallet twice.\n\n"
+        "See the ledger code for the second write."
+    )
+    unmatched_body = (
+        "**Stale cache key reused in sync**\n\n"
+        "Minor: the sync loop reuses a stale cache key.\n\n"
+        "Open the caller to confirm."
+    )
+    declined_body = (
+        "**Rename this helper for clarity**\n\n"
+        "Major: this name is confusing.\n\n<details>\nHidden\n</details>"
+    )
+    return [
+        {"id": "d1", "notes": [_bot_note(11, matched_body)]},
+        {"id": "d2", "notes": [_bot_note(12, unmatched_body,
+                                        path="app/sync.py", line=7)]},
+        {"id": "d3", "notes": [
+            _bot_note(13, declined_body, path="app/ui.py", line=3),
+            _reply(14, "Declined: by design, we keep the name."),
+        ]},
+        {"id": "d4", "notes": [
+            {"id": 20, "type": "DiffNote",
+             "body": "Radarhound note <!-- radarhound fp=%s -->"
+                     % FP_MARKER,
+             "author": {"username": "bot"}, "system": False,
+             "position": {"new_path": "app/x.py", "new_line": 1}},
+            _reply(21, "Declined: not a bug in this flow."),
+        ]},
+        {"id": "d5", "notes": [{
+            "id": 30, "type": None, "body": "Nice work, shipping it.",
+            "author": {"username": "teammate"}, "system": False,
+        }]},
+    ]
+
+
+class GitLabLearnTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = _make_repo()
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+        self.old_cwd = Path.cwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, self.old_cwd)
+        self.assertEqual(main(["init"]), 0)
+        (self.repo / ".radarhound" / "config.toml").write_text(
+            'hunt_engines = ["fake"]\nverify_engine = "opencode"\n'
+            'review_bot_users = ["reviewbot"]\n'
+            'gitlab_project = "%s"\n' % PROJECT,
+            encoding="utf-8")
+        lessons_mod.add_lesson(
+            self.repo, "check", [], "First lesson text here.")
+        lessons_mod.add_lesson(
+            self.repo, "check", [], "Second lesson text here.")
+        findings_mod.save_store(
+            self.repo / ".radarhound" / "findings.jsonl", {
+                FP_PAIRED: {
+                    "fp": FP_PAIRED, "status": "open",
+                    "first_review": "r1", "last_review": "r1",
+                    "severity": "Major", "file": "app/pay.py",
+                    "line_start": 42,
+                    "title": "Avoid double charging the wallet",
+                    "body": "Refund path charges twice.",
+                    "anchor_text": "charge(wallet)", "anchor_sha1": "0" * 40,
+                    "lessons": ["L2"],
+                    "history": [{"review": "r1", "event": "raised"}],
+                },
+                FP_MARKER: {
+                    "fp": FP_MARKER, "status": "open",
+                    "first_review": "r1", "last_review": "r1",
+                    "severity": "Major", "file": "app/x.py",
+                    "line_start": 1, "title": "Marker finding",
+                    "body": "Something.",
+                    "anchor_text": "x = 1", "anchor_sha1": "0" * 40,
+                    "lessons": ["L1"],
+                    "history": [{"review": "r1", "event": "raised"}],
+                },
+            })
+        (self.repo / ".radarhound" / "reviews").mkdir(
+            parents=True, exist_ok=True)
+        (self.repo / ".radarhound" / "reviews" / "r1.json").write_text(
+            json.dumps({
+                "id": "r1", "branch": "feat-x", "head_sha": "abc123",
+                "findings": [{
+                    "fp": FP_PAIRED, "severity": "Major",
+                    "file": "app/pay.py", "line_start": 42,
+                    "line_end": 45,
+                    "title": "Avoid double charging the wallet",
+                    "body": "Refund path charges twice.",
+                    "lessons": ["L2"],
+                }],
+            }), encoding="utf-8")
+        matcher_answer = "\n".join([
+            json.dumps({"cr": 0, "rh": 0}),
+            json.dumps({"cr": 1, "rh": None}),
+            json.dumps({"cr": 2, "rh": None}),
+        ])
+        self.engine = FakeEngine(responses={"*": matcher_answer})
+        register("opencode", self.engine)
+        self.addCleanup(unregister, "opencode")
+        self.client = FakeClient(_page2())
+        from radarhound import canary as _canary_mod
+        from radarhound.engines.fake import FakeEngine as _Fake
+        (self.repo / ".radarhound" / "canary.json").write_text(
+            json.dumps({"opencode": {
+                "engine": "opencode", "find": True,
+                "write_blocked": True, "shell_blocked": True,
+                "effort_names": [], "seconds": 0.1, "help_excerpt": "",
+                "ts": "2026-01-01T00:00:00+00:00",
+                "cmd_hash": _canary_mod.engine_cmd_hash(_Fake())}}),
+            encoding="utf-8")
+
+    def test_learn_splits_kinds_and_updates(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        summary = gitlab_mod.learn_from_gitlab(
+            self.repo, 10, cfg, client=self.client)
+        self.assertEqual(summary["miss"], 1)
+        self.assertEqual(summary["bot_declined"], 1)
+        self.assertEqual(summary["accepted"], 1)
+        self.assertEqual(summary["declined"], 1)
+        kinds = sorted(
+            item["kind"] for item in feedback_mod.load_feedback(self.repo))
+        self.assertEqual(
+            kinds, ["bot_declined", "declined", "miss"])
+        store = findings_mod.load_store(
+            self.repo / ".radarhound" / "findings.jsonl")
+        self.assertEqual(store[FP_PAIRED]["status"], "accepted")
+        self.assertEqual(store[FP_MARKER]["status"], "declined")
+        lessons = {item["id"]: item
+                   for item in lessons_mod.load_lessons(self.repo)}
+        self.assertEqual(lessons["L2"]["accepted"], 1)
+        self.assertEqual(lessons["L1"]["declined"], 1)
+        miss = [item for item in feedback_mod.load_feedback(self.repo)
+                if item["kind"] == "miss"][0]
+        self.assertEqual(miss["source"], "app!10#n12")
+        declined = [item for item in feedback_mod.load_feedback(self.repo)
+                    if item["kind"] == "bot_declined"][0]
+        self.assertEqual(declined["source"], "app!10#n13")
+        learned = gitlab_mod.load_learned(self.repo)
+        self.assertEqual(
+            learned["%s!10" % PROJECT], [11, 12, 13, 21])
+        self.assertTrue(
+            any("page=2" in path for path in self.client.paths))
+
+    def test_second_run_adds_nothing(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        gitlab_mod.learn_from_gitlab(self.repo, 10, cfg, client=self.client)
+        before = feedback_mod.load_feedback(self.repo)
+        out = io.StringIO()
+        from contextlib import redirect_stdout
+
+        with redirect_stdout(out):
+            summary = gitlab_mod.learn_from_gitlab(
+                self.repo, 10, cfg, client=FakeClient(_page2()))
+        self.assertEqual(summary["miss"], 0)
+        self.assertEqual(summary["bot_declined"], 0)
+        after = feedback_mod.load_feedback(self.repo)
+        self.assertEqual(len(before), len(after))
+
+    def test_empty_gitlab_project_exits_2(self):
+        (self.repo / ".radarhound" / "config.toml").write_text(
+            'hunt_engines = ["fake"]\nverify_engine = "fake"\n',
+            encoding="utf-8")
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        err = io.StringIO()
+        from contextlib import redirect_stderr
+
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                gitlab_mod.learn_from_gitlab(
+                    self.repo, 10, cfg, client=self.client)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("gitlab_project", err.getvalue())
+
+    def test_no_review_means_bot_accepted_not_miss(self):
+        for path in (self.repo / ".radarhound" / "reviews").glob("*.json"):
+            path.unlink()
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            summary = gitlab_mod.learn_from_gitlab(
+                self.repo, 10, cfg, client=self.client)
+        self.assertEqual(summary["miss"], 0)
+        self.assertEqual(summary["bot_accepted"], 2)
+        self.assertIn("no Radarhound review", out.getvalue())
+
+    def test_title_regex_ignores_category_line(self):
+        body = ("**Functional Correctness** | **Major** | something\n\n"
+                "**Real title for this finding here**\n\nMajor detail.")
+        parsed = gitlab_mod.parse_bot_note(body, {"new_path": "a.py"})
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["title"], "Real title for this finding here")
+        self.assertEqual(parsed["severity"], "Major")
+
+    def test_paged_cap_raises_after_50_pages(self):
+        class AlwaysFull:
+            def __init__(self):
+                self.calls = 0
+
+            def api(self, path):
+                self.calls += 1
+                return [{}] * 100
+
+        client = AlwaysFull()
+        with self.assertRaises(gitlab_mod.GlabError):
+            gitlab_mod._paged(
+                client, "projects/x/merge_requests/1/discussions")
+        self.assertEqual(client.calls, 50)
+
+
+if __name__ == "__main__":
+    unittest.main()

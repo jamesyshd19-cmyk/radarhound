@@ -1,0 +1,129 @@
+"""Verify pass: single vs batched calls, REFUTED dropped, UNSURE kept."""
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from radarhound import budget as budget_mod
+from radarhound.engines.fake import FakeEngine
+from radarhound.passes import verify as verify_mod
+
+
+def _finding(severity="Major", title="Some defect", chunk=1):
+    return {
+        "severity": severity,
+        "category": "concurrency",
+        "file": "a.py",
+        "line_start": 3,
+        "line_end": 4,
+        "title": title,
+        "body": "Something is wrong.",
+        "trigger": "Run it twice.",
+        "evidence": ["a.py:3"],
+        "chunk": chunk,
+    }
+
+
+def _confirm_line(index):
+    return json.dumps({"index": index, "verdict": "CONFIRMED",
+                       "why": "yes", "evidence": ["a.py:3"]})
+
+
+def _refute_line(index):
+    return json.dumps({"index": index, "verdict": "REFUTED",
+                       "why": "not real", "evidence": []})
+
+
+class VerifyParseTest(unittest.TestCase):
+    def test_verdicts_and_unknown_becomes_unsure(self):
+        text = "\n".join([
+            "prose",
+            _confirm_line(0),
+            json.dumps({"index": 1, "verdict": "bogus",
+                        "why": "hmm", "evidence": []}),
+        ])
+        verdicts = verify_mod.parse_verdicts(text, 3)
+        self.assertEqual(verdicts[0]["verdict"], "CONFIRMED")
+        self.assertEqual(verdicts[1]["verdict"], "UNSURE")
+        self.assertEqual(verdicts[2]["verdict"], "UNSURE")
+        self.assertEqual(verdicts[2]["why"], "no verdict returned")
+
+    def test_fences_and_stray_prose_tolerated(self):
+        text = "```json\n%s\n```\nnot json\n" % _confirm_line(0)
+        verdicts = verify_mod.parse_verdicts(text, 1)
+        self.assertEqual(verdicts[0]["verdict"], "CONFIRMED")
+
+
+class VerifyRunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rh-test-verify-")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        from radarhound.config import default_config
+
+        self.cfg = default_config()
+        self.calls_file = self.tmp / "calls.jsonl"
+
+    def _run(self, findings, depth, respond):
+        engine = FakeEngine(responses=respond)
+        budget = budget_mod.Budget(40, 30)
+        kept, refuted, records = verify_mod.run_verify(
+            findings, depth, engine, "fake", self.cfg, self.tmp,
+            budget, self.calls_file, "r1",
+        )
+        return engine, kept, refuted, records
+
+    def test_deep_batches_minors_singles_for_critical_major(self):
+        def respond(task, workdir, tools, model, effort):
+            if '"index": 1' in task:
+                return _confirm_line(0) + "\n" + _confirm_line(1)
+            return _refute_line(0)
+
+        findings = [
+            _finding("Critical", "C1", 1),
+            _finding("Major", "M1", 1),
+            _finding("Minor", "m1", 1),
+            _finding("Minor", "m2", 1),
+        ]
+        engine, kept, refuted, records = self._run(findings, "deep", respond)
+        self.assertEqual(len(engine.calls), 3)
+        self.assertEqual(len(records), 3)
+        self.assertEqual(len(kept), 2)
+        self.assertTrue(all(f["verdict"] == "CONFIRMED" for f in kept))
+        self.assertEqual(len(refuted), 2)
+        self.assertEqual(refuted[0]["reason"], "not real")
+        self.assertNotIn("chunk", kept[0])
+        self.assertNotIn("chunk", refuted[0]["finding"])
+
+    def test_light_batches_one_call_per_chunk(self):
+        def respond(task, workdir, tools, model, effort):
+            lines = []
+            for index in (0, 1):
+                if '"index": %d' % index in task:
+                    lines.append(_confirm_line(index))
+            return "\n".join(lines)
+
+        findings = [_finding("Critical", "C1", 1), _finding("Minor", "m1", 1)]
+        engine, kept, refuted, records = self._run(findings, "light", respond)
+        self.assertEqual(len(engine.calls), 1)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(refuted, [])
+
+    def test_unsure_kept_with_flag(self):
+        engine = FakeEngine(responses={"*": _refute_line(0).replace(
+            "REFUTED", "maybe")})
+        budget = budget_mod.Budget(40, 30)
+        kept, refuted, _records = verify_mod.run_verify(
+            [_finding()], "light", engine, "fake", self.cfg, self.tmp,
+            budget, self.calls_file, "r1",
+        )
+        self.assertEqual(refuted, [])
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0]["unsure"])
+        self.assertEqual(kept[0]["verdict"], "UNSURE")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,735 @@
+"""Command line interface: ``rh init``, ``rh review``, ``rh canary`` (B1),
+plus ``rh lessons``, ``rh feedback`` and ``rh learn`` (B2),
+plus ``rh eval`` and ``rh stats`` and ``--mr``/``--post`` (B3)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="rh", description="Radarhound code reviewer"
+    )
+    parser.add_argument(
+        "--memory-dir", default=".radarhound/memory",
+        dest="memory_dir",
+        help="memory directory (default .radarhound/memory)",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    init_parser = sub.add_parser("init", help="create .radarhound/ in this git repo")
+    init_parser.add_argument(
+        "--no-engine", action="store_true",
+        help="skip the engine profile call",
+    )
+    init_parser.add_argument(
+        "--refresh", action="store_true",
+        help="re-run discovery and rewrite project.json/project.md",
+    )
+    review = sub.add_parser("review", help="review the current change scope")
+    review.add_argument("--base", default=None, help="base ref (default: config)")
+    review.add_argument("--head", default=None, help="head ref (default: HEAD)")
+    review.add_argument(
+        "--no-fetch", action="store_true",
+        help="review against the local copy of the base without fetching it first",
+    )
+    review.add_argument(
+        "--branch", default=None,
+        help="state key for this run (read and write), overriding the head branch name; ignored with --mr (the MR source branch is already the key)",
+    )
+    review.add_argument(
+        "--scope", default=None, choices=("mr", "latest"),
+        help="mr: review the whole MR range; latest: review only what changed since the last review under this key (exit 2 when there is none)",
+    )
+    review.add_argument(
+        "--pre-existing", default=None, choices=("on", "off"),
+        help="report pre-existing defects for one run (default: config)",
+    )
+    review.add_argument(
+        "--full", action="store_true", help="ignore incremental state"
+    )
+    review.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the decision and chunks, write nothing",
+    )
+    review.add_argument("--mr", default=None, metavar="N",
+                        help="review GitLab MR N")
+    review.add_argument("--post", action="store_true",
+                        help="print the glab api calls (dry-run only)")
+    review.add_argument("--title", default=None,
+                        help="MR title for local reviews (before an MR exists)")
+    review.add_argument("--description-file", default=None,
+                        dest="description_file", metavar="PATH",
+                        help="file with MR description for local reviews")
+    review.add_argument("--hunt-mode", default=None, dest="hunt_mode",
+                        choices=("sweep", "questions"),
+                        help="hunt mode for this run (default: config)")
+    review.add_argument("--mode", default=None, dest="report_mode",
+                        choices=("hound", "scout"),
+                        help="report mode for this run (default: config)")
+    review.add_argument("--again", action="store_true",
+                        help="review the range even if it was already reviewed")
+    canary = sub.add_parser("canary", help="canary-check engines")
+    canary.add_argument(
+        "engines", nargs="*", help="engines to check (default: all)"
+    )
+    follow = sub.add_parser(
+        "follow", help="follow a branch and review every new push")
+    follow.add_argument("--source", default=None, required=True,
+                        help="path or remote to fetch the branch from")
+    follow.add_argument("--branch", default=None, required=True,
+                        help="branch to follow (state key for each review)")
+    follow.add_argument("--base", default=None,
+                        help="base ref (stop when the head is merged into it)")
+    follow.add_argument("--interval", default=120, type=float,
+                        help="seconds between fetches (default 120)")
+    follow.add_argument("--hours", default=8.0, type=float,
+                        help="how long to follow, in hours (default 8.0)")
+    follow.add_argument("--once", action="store_true",
+                        help="fetch and review once, then stop")
+    follow.add_argument("--mode", default=None, dest="report_mode",
+                        choices=("hound", "scout"),
+                        help="report mode for this run (default: config)")
+
+    lessons = sub.add_parser("lessons", help="manage project lessons")
+    lessons_sub = lessons.add_subparsers(dest="lessons_cmd", required=True)
+    lessons_list = lessons_sub.add_parser("list", help="list lessons")
+    lessons_list.add_argument(
+        "--all", action="store_true",
+        help="include retired lessons",
+    )
+    lessons_list.add_argument(
+        "--cites-from", default=None, metavar="N", type=int,
+        help="only lessons citing MR >= N",
+    )
+    lessons_show = lessons_sub.add_parser("show", help="show one lesson")
+    lessons_show.add_argument("id", help="lesson id, e.g. L7")
+    lessons_retire = lessons_sub.add_parser(
+        "retire", help="retire one lesson")
+    lessons_retire.add_argument("id", help="lesson id, e.g. L7")
+    lessons_retire.add_argument(
+        "--reason", default=None, required=True,
+        help="why this lesson is retired",
+    )
+    lessons_add = lessons_sub.add_parser("add", help="add one lesson")
+    lessons_add.add_argument(
+        "--kind", default=None, required=True,
+        choices=("check", "suppress", "fact"),
+        help="lesson kind",
+    )
+    lessons_add.add_argument(
+        "--scope", default=[], action="append",
+        help="scope glob (repeatable; omit for the whole repo)",
+    )
+    lessons_add.add_argument(
+        "--text", default=None, required=True, help="lesson text (1-300 chars)"
+    )
+
+    feedback = sub.add_parser("feedback", help="record human feedback")
+    feedback.add_argument("fp", nargs="?", default=None,
+                          help="finding fingerprint")
+    feedback.add_argument("verb", nargs="?", default=None,
+                          help="accept|decline|fixed")
+    feedback.add_argument("--reason", default="",
+                          help="why (stored on the item)")
+    feedback.add_argument("--miss", action="store_true",
+                          help="a defect Radarhound did not raise")
+    feedback.add_argument("--file", default=None,
+                          help="miss file path (with --miss)")
+    feedback.add_argument("--title", default=None,
+                          help="miss title (with --miss)")
+    feedback.add_argument("--body", default="",
+                          help="miss body (with --miss)")
+    feedback.add_argument("--severity", default="Major",
+                          help="miss severity (with --miss)")
+
+    learn = sub.add_parser("learn", help="learn from feedback and history")
+    learn.add_argument("--distill", action="store_true",
+                       help="distill undistilled feedback into lessons")
+    learn.add_argument("--import-history", default=None, metavar="FILE",
+                       dest="import_history",
+                       help="import review-bot history jsonl")
+    learn.add_argument("--repo", default=None,
+                       help="repo label filter (default: repo_label)")
+    learn.add_argument("--since", default=None, type=int,
+                       help="only MRs >= N")
+    learn.add_argument("--before", default=None, type=int,
+                       help="only MRs < N")
+    learn.add_argument("--from-gitlab", default=None, metavar="MR",
+                       dest="from_gitlab", type=int,
+                       help="learn from one GitLab MR")
+
+    evaluation = sub.add_parser("eval", help="evaluate on an answer key")
+    evaluation.add_argument("key", help="path to key json")
+    evaluation.add_argument("--mr", default=None, metavar="N,...",
+                            help="subset of MRs (default: all entries)")
+    evaluation.add_argument("--no-memory", action="store_true",
+                            dest="no_memory",
+                            help="run with an empty lesson set")
+    evaluation.add_argument("--repeat", default=2, type=int,
+                            help="repeats per MR (default 2)")
+    evaluation.add_argument("--seed", default=1, type=int,
+                            help="seed for extras sampling")
+    evaluation.add_argument("--allow-unverifiable", action="store_true",
+                            dest="allow_unverifiable",
+                            help="allow lessons with no MR source")
+    evaluation.add_argument("--context", default=None, metavar="FILE",
+                            help="JSON file with per-MR title/description")
+    evaluation.add_argument("--parallel-mrs", default=1, type=int,
+                            dest="parallel_mrs", metavar="N",
+                            help="parallel MRs (default 1); engine calls in "
+                            "flight can reach parallel_mrs x parallel, "
+                            "so quota use multiplies with it")
+    evaluation.add_argument("--hunt-mode", default=None, dest="hunt_mode",
+                            choices=("sweep", "questions"),
+                            help="hunt mode for this run (default: config)")
+
+    stats = sub.add_parser("stats", help="report reviews/findings/time/money")
+    stats.add_argument("--trend", action="store_true",
+                       help="print per-eval-run trend and deltas")
+    stats.add_argument("--usage", action="store_true",
+                       help="print muse/opencode usage output")
+    stats.add_argument("--since", default=None, metavar="YYYY-MM-DD",
+                       help="only items since this date")
+
+    config_cmd = sub.add_parser("config", help="show, get, or set config")
+    config_sub = config_cmd.add_subparsers(dest="config_cmd", required=True)
+    config_show = config_sub.add_parser("show", help="show config values")
+    config_show.add_argument("--json", action="store_true",
+                             help="print describe() as JSON")
+    config_get = config_sub.add_parser("get", help="print one config value")
+    config_get.add_argument("key", help="config key")
+    config_set = config_sub.add_parser("set", help="set one config value")
+    config_set.add_argument("key", help="config key")
+    config_set.add_argument("value", help="new value")
+
+    slash = sub.add_parser("slash", help="manage Claude Code slash commands")
+    slash_sub = slash.add_subparsers(dest="slash_cmd", required=True)
+    slash_install = slash_sub.add_parser(
+        "install", help="install slash command files")
+    slash_install.add_argument("--dir", default=None, required=True,
+                               help="directory for command files")
+    slash_install.add_argument("--prefix", default="rh",
+                               help="filename prefix (default rh)")
+
+    page = sub.add_parser("page", help="write a page showing every option and the recent runs")
+    page.add_argument("--limit", default=30, type=int,
+                      help="how many recent runs to show (default 30)")
+    page.add_argument("--print", action="store_true",
+                      help="write the HTML to stdout instead of the file")
+    return parser
+
+
+def main(argv=None):
+    """Entry point (``rh`` console script). Returns an exit code."""
+    args = build_parser().parse_args(argv)
+    memory_dir = getattr(args, "memory_dir", None)
+    if memory_dir == ".radarhound/memory":
+        pass
+    if args.cmd == "init":
+        from .project import init
+
+        return init(
+            no_engine=getattr(args, "no_engine", False),
+            refresh=getattr(args, "refresh", False),
+        )
+    if args.cmd == "review":
+        from . import gitutil
+        from .review import run_review
+
+        try:
+            info = run_review(
+                base=args.base,
+                head=args.head,
+                full=args.full,
+                dry_run=args.dry_run,
+                memory_dir=memory_dir,
+                mr=args.mr,
+                post=args.post,
+                title=getattr(args, "title", None),
+                description_file=getattr(args, "description_file", None),
+                hunt_mode=getattr(args, "hunt_mode", None),
+                no_fetch=getattr(args, "no_fetch", False),
+                branch=getattr(args, "branch", None),
+                scope_choice=getattr(args, "scope", None),
+                pre_existing=getattr(args, "pre_existing", None),
+                report_mode=getattr(args, "report_mode", None),
+                again=args.again,
+            )
+        except gitutil.GitError as exc:
+            print("radarhound: git error: %s" % exc, file=sys.stderr)
+            return 2
+        if isinstance(info, dict) and info.get("json"):
+            from pathlib import Path as _Path
+
+            try:
+                _json_exists = _Path(str(info.get("json"))).is_file()
+            except Exception:
+                _json_exists = False
+            if _json_exists:
+                _maybe_refresh_page(_review_root_from_info(info))
+        if isinstance(info, dict) and (
+                str(info.get("status", "")) == "incomplete"
+                or int(info.get("failed_calls", 0) or 0) > 0):
+            if str(info.get("status", "")) == "incomplete":
+                try:
+                    from . import output as output_mod
+
+                    _warning = output_mod.incomplete_warning(info)
+                except Exception:
+                    _warning = None
+                if _warning:
+                    print(_warning, file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "follow":
+        from .follow import run_follow
+
+        return run_follow(
+            repo=_repo_root(),
+            source=args.source,
+            branch=args.branch,
+            base=args.base,
+            interval_s=args.interval,
+            hours=args.hours,
+            once=args.once,
+            report_mode=getattr(args, "report_mode", None),
+        )
+    if args.cmd == "canary":
+        from . import gitutil
+        from . import project as project_mod
+
+        from .canary import main_canary
+
+        try:
+            root = project_mod.find_root(None)
+        except gitutil.GitError as exc:
+            print("radarhound: not a git repository: %s" % exc,
+                  file=sys.stderr)
+            return 2
+        return main_canary(root, args.engines)
+    if args.cmd == "lessons":
+        return _main_lessons(args, memory_dir)
+    if args.cmd == "feedback":
+        return _main_feedback(args, memory_dir)
+    if args.cmd == "learn":
+        return _main_learn(args, memory_dir)
+    if args.cmd == "eval":
+        return _main_eval(args, memory_dir)
+    if args.cmd == "stats":
+        return _main_stats(args, memory_dir)
+    if args.cmd == "config":
+        return _main_config(args)
+    if args.cmd == "slash":
+        return _main_slash(args)
+    if args.cmd == "page":
+        return _main_page(args)
+    return 2
+
+
+def _repo_root():
+    from . import gitutil
+    from . import project as project_mod
+
+    try:
+        return project_mod.find_root(None)
+    except gitutil.GitError as exc:
+        print("radarhound: not a git repository: %s" % exc,
+              file=sys.stderr)
+        raise SystemExit(2)
+
+
+def _main_lessons(args, memory_dir=None):
+    from . import lessons as lessons_mod
+
+    root = _repo_root()
+    lessons = lessons_mod.load_lessons(root, memory_dir)
+    if args.lessons_cmd == "list":
+        if args.cites_from is not None:
+            try:
+                floor = int(args.cites_from)
+            except (TypeError, ValueError):
+                print("radarhound: bad --cites-from: %r"
+                      % (args.cites_from,), file=sys.stderr)
+                return 2
+            shown = [
+                lesson for lesson in lessons
+                if not lesson.get("retired") and any(
+                    number >= floor
+                    for number in lessons_mod.sources_mrs(lesson))
+            ]
+        elif args.all:
+            shown = list(lessons)
+        else:
+            shown = [item for item in lessons if not item.get("retired")]
+        if not shown:
+            print("(no lessons)")
+            return 0
+        for lesson in sorted(shown, key=lambda item: item.get("id", "")):
+            scope = lesson.get("scope") or []
+            label = ", ".join(scope) if scope else "all"
+            line = "%s [%s] %s: %s" % (
+                lesson.get("id", "?"), lesson.get("kind", "?"),
+                label, lesson.get("text", ""))
+            if lesson.get("retired"):
+                line += " (retired: %s)" % lesson.get("retired")
+            print(line)
+        return 0
+    if args.lessons_cmd == "show":
+        lesson = lessons_mod.get_lesson(lessons, args.id)
+        if lesson is None:
+            print("radarhound: unknown lesson: %s" % args.id,
+                  file=sys.stderr)
+            return 2
+        import json
+
+        print(json.dumps(lesson, indent=2))
+        return 0
+    if args.lessons_cmd == "retire":
+        lesson = lessons_mod.get_lesson(lessons, args.id)
+        if lesson is None:
+            print("radarhound: unknown lesson: %s" % args.id,
+                  file=sys.stderr)
+            return 2
+        reason = args.reason or ""
+        lesson["retired"] = reason
+        lessons_mod.save_and_regenerate(root, lessons, memory_dir)
+        print("retired %s" % args.id)
+        return 0
+    if args.lessons_cmd == "add":
+        try:
+            record = lessons_mod.add_lesson(
+                root, args.kind, args.scope or [], args.text,
+                source="manual", memory_dir=memory_dir,
+            )
+        except ValueError as exc:
+            print("radarhound: %s" % exc, file=sys.stderr)
+            return 2
+        print("added %s" % record["id"])
+        return 0
+    return 2
+
+
+def _main_feedback(args, memory_dir=None):
+    from . import feedback as feedback_mod
+
+    root = _repo_root()
+    if args.miss:
+        if args.fp is not None or args.verb is not None:
+            print(
+                "radarhound: fp and verb are forbidden with --miss",
+                file=sys.stderr,
+            )
+            return 2
+        if not args.file or not args.title:
+            print(
+                "radarhound: --miss needs --file and --title",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            feedback_mod.record_miss(
+                root, args.file, args.title, args.body or "",
+                args.severity or "Major", memory_dir=memory_dir,
+            )
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 2
+        print("recorded miss for %s" % args.file)
+        return 0
+    if args.fp is None or args.verb is None:
+        print(
+            "radarhound: need FP and accept|decline|fixed "
+            "(or --miss --file ... --title ...)",
+            file=sys.stderr,
+        )
+        return 2
+    if args.verb not in ("accept", "decline", "fixed"):
+        print(
+            "radarhound: verb must be accept|decline|fixed, got %r"
+            % (args.verb,),
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        feedback_mod.record_feedback(
+            root, args.fp, args.verb, args.reason or "",
+            memory_dir=memory_dir)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    print("recorded %s for %s" % (args.verb, args.fp))
+    return 0
+
+
+def _main_learn(args, memory_dir=None):
+    from . import config as config_mod
+
+    root = _repo_root()
+    cfg = config_mod.load(root)
+    actions = []
+    if args.distill:
+        actions.append("distill")
+    if args.import_history is not None:
+        actions.append("import")
+    if args.from_gitlab is not None:
+        actions.append("gitlab")
+    if not actions:
+        print(
+            "radarhound: learn needs --distill, "
+            "--import-history FILE or --from-gitlab MR",
+            file=sys.stderr,
+        )
+        return 2
+    failed = False
+    if args.import_history is not None:
+        from . import botimport as botimport_mod
+
+        try:
+            summary = botimport_mod.import_file(
+                root, args.import_history, cfg, repo=args.repo,
+                since=args.since, before=args.before,
+                memory_dir=memory_dir,
+            )
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 2
+            return code
+        if isinstance(summary, dict):
+            if int(summary.get("distill_failed", 0) or 0) > 0:
+                failed = True
+    if args.from_gitlab is not None:
+        from . import gitlab as gitlab_mod
+
+        try:
+            summary = gitlab_mod.learn_from_gitlab(
+                root, args.from_gitlab, cfg, memory_dir=memory_dir)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 2
+            return code
+        if isinstance(summary, dict):
+            if int(summary.get("distill_failed", 0) or 0) > 0:
+                failed = True
+            if int(summary.get("matcher_failed", 0) or 0) > 0:
+                failed = True
+    if args.distill:
+        from . import distill as distill_mod
+
+        try:
+            summary = distill_mod.run_distillation(
+                root, cfg, memory_dir=memory_dir)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 2
+            return code
+        if isinstance(summary, dict):
+            if int(summary.get("failed", 0) or 0) > 0:
+                failed = True
+    if failed:
+        return 4
+    return 0
+
+
+def _main_eval(args, memory_dir=None):
+    from . import config as config_mod
+    from . import eval as eval_mod
+
+    root = _repo_root()
+    cfg = config_mod.load(root)
+    try:
+        eval_mod.run_eval(
+            root, args.key, cfg, mrs=args.mr,
+            no_memory=args.no_memory, repeat=args.repeat,
+            seed=args.seed,
+            allow_unverifiable=args.allow_unverifiable,
+            memory_dir=memory_dir,
+            context_file=getattr(args, "context", None),
+            parallel_mrs=getattr(args, "parallel_mrs", 1),
+            hunt_mode=getattr(args, "hunt_mode", None),
+        )
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 2
+        return code
+    return 0
+
+
+def _main_stats(args, memory_dir=None):
+    from . import config as config_mod
+    from . import stats as stats_mod
+
+    root = _repo_root()
+    cfg = config_mod.load(root)
+    try:
+        stats_mod.run_stats(
+            root, cfg, trend=args.trend, usage=args.usage,
+            since=args.since, memory_dir=memory_dir,
+        )
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    return 0
+
+
+def _config_root():
+    """Return the shadow repo root, falling back to the cwd.
+
+    ``project.find_root`` needs a git checkout; the config/slash tests
+    (and plain checkouts) run in tmp dirs, so fall back to ``Path.cwd()``
+    instead of exiting there.
+    """
+    from pathlib import Path
+
+    from . import project as project_mod
+
+    try:
+        return project_mod.find_root(None)
+    except Exception:
+        return Path.cwd()
+
+
+def _main_config(args):
+    import json as _json
+
+    from . import config as config_mod
+
+    root = _config_root()
+    cmd = getattr(args, "config_cmd", None)
+    if cmd == "show":
+        try:
+            rows = config_mod.describe(root)
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 2
+        if getattr(args, "json", False):
+            print(_json.dumps(rows, indent=2))
+            return 0
+        print("key | value | source | help")
+        for row in rows:
+            text = config_mod._fmt_value(row["value"])
+            if len(text) > 60:
+                text = text[:60]
+            print("%s | %s | %s | %s"
+                  % (row["key"], text, row["source"], row["help"]))
+        return 0
+    if cmd == "get":
+        key = args.key
+        if key not in config_mod._KNOWN_TYPES:
+            import difflib as _difflib
+
+            matches = _difflib.get_close_matches(
+                key, list(config_mod._KNOWN_TYPES.keys()), n=3, cutoff=0.6)
+            if matches:
+                print(
+                    "radarhound: unknown config key '%s'; did you mean "
+                    "%s?" % (key, ", ".join(
+                        "'%s'" % match for match in matches)),
+                    file=sys.stderr)
+            else:
+                print("radarhound: unknown config key '%s'" % key,
+                      file=sys.stderr)
+            return 2
+        try:
+            cfg = config_mod.load(root)
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 2
+        print(config_mod._fmt_value(getattr(cfg, key)))
+        return 0
+    if cmd == "set":
+        key, raw = args.key, args.value
+        try:
+            new_value = config_mod.parse_value(key, raw)
+        except ValueError as exc:
+            print("radarhound: %s" % exc, file=sys.stderr)
+            return 2
+        try:
+            old_cfg = config_mod.load(root)
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 2
+        old_value = getattr(old_cfg, key)
+        try:
+            config_mod.set_value(root, key, new_value)
+        except ValueError as exc:
+            print("radarhound: %s" % exc, file=sys.stderr)
+            return 2
+        print("%s: %s -> %s (file)"
+              % (key, config_mod._fmt_value(old_value),
+                 config_mod._fmt_value(new_value)))
+        try:
+            from . import slash as slash_mod
+
+            slash_mod.refresh(root)
+        except Exception as exc:
+            print("radarhound: warning: slash refresh failed: %s" % exc,
+                  file=sys.stderr)
+        _maybe_refresh_page(root)
+        return 0
+    return 2
+
+
+def _maybe_refresh_page(root):
+    """Rewrite ``.radarhound/page.html`` when it already exists (B34).
+
+    A user who never ran ``rh page`` gets no file. A refresh failure
+    prints one stderr line and never fails the command.
+    """
+    from pathlib import Path
+
+    try:
+        from . import page as page_mod
+
+        target = Path(root) / ".radarhound" / "page.html"
+        if target.exists():
+            page_mod.write_page(root)
+    except Exception as exc:
+        print("radarhound: warning: page refresh failed: %s" % exc,
+              file=sys.stderr)
+
+
+def _review_root_from_info(info):
+    """Return the shadow repo root for a ``run_review`` info dict (B34)."""
+    from pathlib import Path
+
+    try:
+        return Path(str(info.get("json"))).parent.parent.parent
+    except Exception:
+        return _config_root()
+
+
+def _main_page(args):
+    from . import page as page_mod
+
+    root = _config_root()
+    try:
+        limit = int(getattr(args, "limit", 30))
+    except (TypeError, ValueError):
+        limit = 30
+    try:
+        if getattr(args, "print", False):
+            print(page_mod.build_page(root, limit=limit))
+        else:
+            path = page_mod.write_page(root, limit=limit)
+            print(str(path))
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    return 0
+
+
+def _main_slash(args):
+    from pathlib import Path
+
+    from . import slash as slash_mod
+
+    root = _config_root()
+    if getattr(args, "slash_cmd", None) == "install":
+        try:
+            slash_mod.install(
+                root, Path(args.dir),
+                prefix=getattr(args, "prefix", "rh") or "rh",
+            )
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 2
+        except Exception as exc:
+            print("radarhound: %s" % exc, file=sys.stderr)
+            return 2
+        return 0
+    return 2
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

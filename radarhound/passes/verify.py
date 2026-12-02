@@ -1,0 +1,605 @@
+"""Verify pass: prove or refute each hunt finding from the code (B1b).
+
+Deep reviews verify each Critical/Major alone and batch Minors per
+chunk; light reviews run one batched call per chunk. The task shows the
+finding(s) as JSON and asks for one JSON verdict line per finding:
+``{"index":N,"verdict":"CONFIRMED|REFUTED|UNSURE","why":"...",
+"evidence":["path:line"]}``. REFUTED findings are dropped (kept in the
+review json under ``refuted`` with the reason); UNSURE findings are kept
+with ``"unsure": true``.
+"""
+
+from __future__ import annotations
+
+import json
+
+VERDICTS = ("CONFIRMED", "REFUTED", "UNSURE")
+
+ORIGINS = ("introduced", "worsened", "pre-existing")
+STAKES = ("money", "stock", "data", "none")
+LIKELIHOODS = ("common", "occasional", "rare")
+COSTS = ("quick", "heavy")
+
+VERDICT_INSTRUCTION = (
+    "Open the code and decide for each: CONFIRMED (the defect is real as "
+    "described), REFUTED (the code does not do this, or it is handled "
+    "elsewhere: cite where), UNSURE. One JSON line per finding: "
+    '{"index":N,"verdict":"CONFIRMED|REFUTED|UNSURE","why":"...",'
+    '"evidence":["path:line"]}.'
+    " For every CONFIRMED or UNSURE finding, also report, in the same "
+    "JSON line:"
+    ' "origin":"introduced|worsened|pre-existing"'
+    " (introduced: the change adds the defect; worsened: it was there and "
+    "the change makes it more likely or wider; pre-existing: identical "
+    "before the change),"
+    ' "stakes":"money|stock|data|none",'
+    " \"visible\":true (the user sees the failure: an error, a refusal, a "
+    "wrong number on screen) or false (a silent wrong success or a silent "
+    "loss),"
+    ' "likelihood":"common|occasional|rare"'
+    " (common: daily use; occasional: weekly to monthly; rare: needs a "
+    "race, process death, two failures in a row, or a peer write inside an "
+    "open dialog),"
+    ' "cost":"quick|heavy" (quick: a few lines, one place; heavy: a design '
+    'or several places), "why_call":"one sentence".'
+    " A test that the change itself declares a pin of unchanged behaviour (a comment in the test such as 'green on base', 'same as today', 'pin', or the MR description saying so) is meant to pass on the old code: a finding that only says it passes on base, or cannot catch the change, is REFUTED (cite the comment)."
+    " REFUTED lines need none of these."
+)
+
+
+MERGE_INTRO = (
+    "The author's description of the change. Use it to understand intent; "
+    "it is not proof that the code does what it says."
+)
+
+
+def _clean_description(text):
+    from .. import mrcontext as mrcontext_mod
+
+    try:
+        return mrcontext_mod.clean_description(text)
+    except Exception:
+        return text or ""
+
+
+def build_task(findings, context=None, base_available=False):
+    """Build the verify task text for a batch of findings.
+
+    ``findings`` are hunt finding dicts; each is embedded as JSON with
+    its batch ``index``. ``context`` is an optional
+    ``{"title": str, "description": str}`` MR context (B4); when present
+    a ``## Merge request`` section carries the title and the first 2000
+    chars of the description. ``base_available`` selects the pre-change
+    paragraph variant (B10): when True the verifier is told the
+    pre-change files are at ``.rh-base/``; when False it is told the
+    base is unavailable.
+    """
+    lines = ["## Findings under review", ""]
+    for index, finding in enumerate(findings):
+        obj = {
+            "index": index,
+            "severity": finding.get("severity"),
+            "category": finding.get("category"),
+            "file": finding.get("file"),
+            "line_start": finding.get("line_start"),
+            "line_end": finding.get("line_end"),
+            "title": finding.get("title"),
+            "body": finding.get("body"),
+            "trigger": finding.get("trigger"),
+            "evidence": finding.get("evidence"),
+        }
+        lines.append(json.dumps(obj))
+    lines.append("")
+    if context is not None:
+        title_text = str((context or {}).get("title") or "")
+        desc_raw = str((context or {}).get("description") or "")
+        desc_clean = _clean_description(desc_raw)
+        desc_shown = desc_clean[:2000]
+        lines.append("## Merge request")
+        lines.append("")
+        lines.append(MERGE_INTRO)
+        lines.append("")
+        lines.append("Title: %s" % title_text)
+        if desc_shown:
+            lines.append(desc_shown)
+        lines.append("")
+    lines.append("## Verdict")
+    lines.append("")
+    lines.append(VERDICT_INSTRUCTION)
+    lines.append("")
+    if base_available:
+        lines.append(
+            "The pre-change version of each file named below is at "
+            "`.rh-base/<path>`; a path listed in "
+            "`.rh-base/NEW_FILES.txt` is new in this change. "
+            "Compare before deciding `origin`."
+        )
+    else:
+        lines.append(
+            "The pre-change base is unavailable; decide `origin` from "
+            "context."
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _norm_choice(value, allowed):
+    """Return ``value`` when in ``allowed``, else None (never an error)."""
+    try:
+        text = str(value).strip().lower() if value is not None else ""
+    except Exception:
+        return None
+    if value is None or text == "":
+        return None
+    return text if text in allowed else None
+
+
+def _norm_visible(value):
+    """Return True/False for a visible flag, else None."""
+    if value is True:
+        return True
+    if value is False:
+        return False
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == "true":
+            return True
+        if text == "false":
+            return False
+    return None
+
+
+def _norm_why_call(value):
+    """Return the one-sentence call reason, or None when absent."""
+    if value is None:
+        return None
+    try:
+        text = str(value).strip()
+    except Exception:
+        return None
+    return text or None
+
+
+def _verdict_lines(text):
+    """Return ``by_index`` of verdict dicts decoded from ``text``."""
+    by_index = {}
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("```"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or "verdict" not in obj:
+            continue
+        try:
+            index = int(obj.get("index"))
+        except (TypeError, ValueError):
+            continue
+        if index in by_index:
+            continue
+        verdict = str(obj.get("verdict") or "").strip().upper()
+        if verdict not in VERDICTS:
+            verdict = "UNSURE"
+        evidence = obj.get("evidence")
+        if not isinstance(evidence, list):
+            evidence = []
+        by_index[index] = {
+            "index": index,
+            "verdict": verdict,
+            "why": str(obj.get("why") or ""),
+            "evidence": [
+                str(item).replace("\\", "/").strip() for item in evidence
+            ],
+            "origin": _norm_choice(obj.get("origin"), ORIGINS),
+            "stakes": _norm_choice(obj.get("stakes"), STAKES),
+            "visible": _norm_visible(obj.get("visible")),
+            "likelihood": _norm_choice(obj.get("likelihood"), LIKELIHOODS),
+            "cost": _norm_choice(obj.get("cost"), COSTS),
+            "why_call": _norm_why_call(obj.get("why_call")),
+        }
+    return by_index
+
+
+def parse_verdicts(text, count):
+    """Parse one verdict per finding index.
+
+    Tolerates code fences and stray prose like the hunt parser. Unknown
+    or missing verdicts become UNSURE (kept, never silently dropped);
+    unknown indexes are ignored.
+    """
+    by_index = _verdict_lines(text)
+    verdicts = []
+    for index in range(count):
+        if index in by_index:
+            verdicts.append(by_index[index])
+        else:
+            verdicts.append({
+                "index": index,
+                "verdict": "UNSURE",
+                "why": "no verdict returned",
+                "evidence": [],
+                "origin": None,
+                "stakes": None,
+                "visible": None,
+                "likelihood": None,
+                "cost": None,
+                "why_call": None,
+            })
+    return verdicts
+
+
+def _batches(findings, depth):
+    """Group findings into verify batches.
+
+    Deep: each Critical/Major alone; Minors batched per chunk. Light:
+    one batched call per chunk. Yields lists of findings.
+    """
+    if depth == "deep":
+        for finding in findings:
+            if finding.get("severity") in ("Critical", "Major"):
+                yield [finding]
+        minors = {}
+        for finding in findings:
+            if finding.get("severity") not in ("Critical", "Major"):
+                minors.setdefault(finding.get("chunk", 1), []).append(finding)
+        for chunk in sorted(minors):
+            if minors[chunk]:
+                yield minors[chunk]
+    else:
+        grouped = {}
+        for finding in findings:
+            grouped.setdefault(finding.get("chunk", 1), []).append(finding)
+        for chunk in sorted(grouped):
+            yield grouped[chunk]
+
+
+def _write_raw_verify(raw_dir, number, text):
+    """Write one verify raw answer; failures are ignored."""
+    if not raw_dir:
+        return
+    try:
+        from pathlib import Path as _Path
+
+        directory = _Path(raw_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        (_Path(directory) / ("verify-%s.txt" % number)).write_text(
+            text or "", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _strip_finding(finding):
+    """Return a copy of ``finding`` without the internal ``chunk`` key."""
+    clean = dict(finding)
+    clean.pop("chunk", None)
+    return clean
+
+
+def _split_verdict(finding, verdict):
+    """Apply one verdict; shared by ``apply()`` and the inline loop.
+
+    Returns ``("refuted", entry)`` for REFUTED and ``("kept", clean)``
+    for CONFIRMED/UNSURE. The six B10 fields ride on every kept
+    finding (None when the model omitted them or the verdict never
+    ran); REFUTED lines need none of them.
+    """
+    if verdict["verdict"] == "REFUTED":
+        return ("refuted", {
+            "finding": _strip_finding(finding),
+            "reason": verdict["why"],
+        })
+    clean = _strip_finding(finding)
+    if verdict["verdict"] == "CONFIRMED":
+        clean["verdict"] = "CONFIRMED"
+    else:
+        clean["verdict"] = "UNSURE"
+        clean["unsure"] = True
+        if verdict["why"]:
+            clean["unsure_why"] = verdict["why"]
+    clean["origin"] = verdict.get("origin")
+    clean["stakes"] = verdict.get("stakes")
+    clean["visible"] = verdict.get("visible")
+    clean["likelihood"] = verdict.get("likelihood")
+    clean["cost"] = verdict.get("cost")
+    clean["why_call"] = verdict.get("why_call")
+    return ("kept", clean)
+
+
+def _collect_base_paths(findings):
+    """Return distinct model-written paths from ``file`` and ``evidence``.
+
+    ``:line`` suffixes are stripped and each path is normalised with
+    ``posixpath.normpath``. Absolute paths, paths starting with ``..``
+    and paths resolving outside ``.rh-base/`` are skipped.
+    """
+    import posixpath
+
+    paths = []
+    seen = set()
+    for finding in findings or []:
+        raw_paths = []
+        try:
+            file_path = finding.get("file")
+        except Exception:
+            file_path = None
+        if file_path:
+            raw_paths.append(str(file_path))
+        try:
+            evidence = finding.get("evidence") or []
+        except Exception:
+            evidence = []
+        if isinstance(evidence, list):
+            for item in evidence:
+                try:
+                    text = str(item).replace("\\", "/").strip()
+                except Exception:
+                    continue
+                if not text:
+                    continue
+                raw_paths.append(text.split(":")[0].strip())
+        for raw in raw_paths:
+            try:
+                cleaned = str(raw).replace("\\", "/").strip()
+            except Exception:
+                continue
+            if not cleaned:
+                continue
+            cleaned = cleaned.split(":")[0].strip()
+            if not cleaned:
+                continue
+            try:
+                norm = posixpath.normpath(cleaned)
+            except Exception:
+                continue
+            if not norm or norm == ".":
+                continue
+            if posixpath.isabs(norm) or norm.startswith(".."):
+                continue
+            if norm not in seen:
+                seen.add(norm)
+                paths.append(norm)
+    return paths
+
+
+def _write_base_files(snapshot, base_sha, findings):
+    """Write pre-change file texts under ``<snapshot>/.rh-base/``.
+
+    For every distinct path from ``_collect_base_paths``, ``git show
+    <base_sha>:<path>`` (run with ``cwd=`` the snapshot, which is a
+    worktree of the same repo) is written to ``.rh-base/<path>``. A
+    path absent at the base (``git cat-file -e`` fails) is listed in
+    ``.rh-base/NEW_FILES.txt``; any other git failure skips that file
+    silently. Returns True when the base was usable (``base_sha`` is
+    not None), else False. A binary or non-UTF-8 base file is skipped.
+    """
+    if not base_sha:
+        return False
+    try:
+        from pathlib import Path as _Path
+
+        from .. import gitutil as gitutil_mod
+    except Exception:
+        return True
+    try:
+        base_dir = _Path(snapshot) / ".rh-base"
+    except Exception:
+        return True
+    try:
+        base_resolved = base_dir.resolve()
+    except Exception:
+        base_resolved = None
+    new_files = []
+    for norm in _collect_base_paths(findings):
+        try:
+            target = base_dir / norm
+            try:
+                resolved = target.resolve()
+            except Exception:
+                continue
+            if base_resolved is not None:
+                try:
+                    is_inside = resolved.is_relative_to(base_resolved)
+                except Exception:
+                    is_inside = str(resolved).startswith(str(base_resolved))
+                if not is_inside:
+                    continue
+            try:
+                gitutil_mod.run(
+                    ["cat-file", "-e", "%s:%s" % (base_sha, norm)],
+                    cwd=str(snapshot),
+                )
+            except gitutil_mod.GitError:
+                new_files.append(norm)
+                continue
+            except Exception:
+                continue
+            try:
+                text = gitutil_mod.run(
+                    ["show", "%s:%s" % (base_sha, norm)],
+                    cwd=str(snapshot),
+                )
+            except gitutil_mod.GitError:
+                continue
+            except UnicodeDecodeError:
+                continue
+            except Exception:
+                continue
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text or "", encoding="utf-8")
+            except (OSError, UnicodeDecodeError, UnicodeEncodeError):
+                continue
+            except Exception:
+                continue
+        except Exception:
+            continue
+    if new_files:
+        try:
+            base_dir.mkdir(parents=True, exist_ok=True)
+            (base_dir / "NEW_FILES.txt").write_text(
+                "\n".join(new_files) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+    return True
+
+
+def run_verify(findings, depth, engine, engine_name, cfg, snapshot,
+               budget, calls_file, review_id, context=None, raw_dir=None,
+               base_sha=None):
+    """Verify ``findings``; returns ``(kept, refuted, call_records)``.
+
+    ``kept`` holds confirmed findings (``"verdict": "CONFIRMED"``) and
+    unsure ones (``"verdict": "UNSURE", "unsure": True``); ``refuted``
+    holds ``{"finding": ..., "reason": ...}`` entries. Internal
+    ``chunk`` keys are stripped from both. When the budget is hit
+    mid-verify, the remaining findings are kept as UNSURE with the
+    budget reason. ``context`` is the optional MR context (B4).
+    ``raw_dir`` receives ``verify-<n>.txt`` answers. Each verify call
+    record gains ``pass``, ``batch`` and ``failed`` (rc != 0 or empty
+    answer). Batches run on a ``ThreadPoolExecutor`` and results are
+    applied in batch order. ``base_sha`` (B10) is the MR merge-base:
+    pre-change texts are staged under ``<snapshot>/.rh-base/`` and the
+    task tells the verifier to compare before deciding ``origin``.
+    """
+    from .. import calllog as calllog_mod
+    from .hunt import engine_defaults as hunt_engine_defaults
+
+    model, effort = hunt_engine_defaults(engine)
+    kept = []
+    refuted = []
+    call_records = []
+
+    def strip(finding):
+        return _strip_finding(finding)
+
+    def apply(batch, verdicts):
+        for finding, verdict in zip(batch, verdicts):
+            kind, entry = _split_verdict(finding, verdict)
+            if kind == "refuted":
+                refuted.append(entry)
+            else:
+                kept.append(entry)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        workers = int(getattr(cfg, "parallel", 3))
+    except (TypeError, ValueError):
+        workers = 3
+    if workers < 1:
+        workers = 1
+    batches = list(_batches(list(findings), depth))
+    try:
+        base_available = bool(_write_base_files(snapshot, base_sha, findings))
+    except Exception:
+        base_available = bool(base_sha)
+    kept_by_batch = [None] * len(batches)
+    refuted_by_batch = [None] * len(batches)
+    record_by_batch = [None] * len(batches)
+    raw_by_batch = [None] * len(batches)
+
+    def _unsure_batch(batch, why):
+        out = []
+        for finding in batch:
+            clean = strip(finding)
+            clean["verdict"] = "UNSURE"
+            clean["unsure"] = True
+            clean["unsure_why"] = why
+            clean["origin"] = None
+            clean["stakes"] = None
+            clean["visible"] = None
+            clean["likelihood"] = None
+            clean["cost"] = None
+            clean["why_call"] = None
+            out.append(clean)
+        return out
+
+    # Submit in batch order, checking the budget before each submit.
+    scheduled = []
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        for number, batch in enumerate(batches, 1):
+            reason = budget.check(0)
+            if reason is not None:
+                kept_by_batch[number - 1] = _unsure_batch(
+                    batch, "verify skipped: %s" % reason)
+                refuted_by_batch[number - 1] = []
+                budget.note_hit(reason)
+                continue
+            task = build_task(batch, context, base_available)
+            future = pool.submit(
+                engine.run, task, snapshot, "readonly", model, effort)
+            budget.note_call()
+            scheduled.append((number, batch, task, future))
+        # Apply in batch order so kept/refuted order matches serial.
+        for number, batch, task, future in scheduled:
+            try:
+                result = future.result()
+            except Exception as exc:
+                from .hunt import _failed_result as _hunt_failed_result
+
+                result = _hunt_failed_result(exc)
+            answer = getattr(result, "text", "") or ""
+            rc = getattr(result, "rc", 0)
+            failed = (len(answer.strip()) == 0) or (
+                int(rc or 0) != 0 and set(
+                    _verdict_lines(answer)) != set(range(len(batch))))
+            calllog_mod.record(
+                calls_file,
+                engine=engine_name,
+                model=model,
+                effort=effort,
+                tools="readonly",
+                seconds=getattr(result, "seconds", 0.0),
+                rc=rc,
+                task_chars=len(task),
+                answer_chars=len(answer),
+                review_id=review_id,
+                pass_name="verify",
+                usage=getattr(result, "usage", None),
+            )
+            try:
+                budget.note_outcome(1 if failed else 0, 0 if failed else 1)
+            except Exception:
+                pass
+            record_by_batch[number - 1] = {
+                "engine": engine_name,
+                "model": model,
+                "effort": effort,
+                "seconds": getattr(result, "seconds", 0.0),
+                "rc": int(rc or 0),
+                "pass": "verify",
+                "batch": number,
+                "failed": bool(failed),
+            }
+            raw_by_batch[number - 1] = answer
+            if failed:
+                kept_by_batch[number - 1] = _unsure_batch(
+                    batch, "verify failed: rc %s" % int(rc or 0))
+                refuted_by_batch[number - 1] = []
+                continue
+            verdicts = parse_verdicts(answer, len(batch))
+            local_kept = []
+            local_refuted = []
+            for finding, verdict in zip(batch, verdicts):
+                kind, entry = _split_verdict(finding, verdict)
+                if kind == "refuted":
+                    local_refuted.append(entry)
+                else:
+                    local_kept.append(entry)
+            kept_by_batch[number - 1] = local_kept
+            refuted_by_batch[number - 1] = local_refuted
+    finally:
+        pool.shutdown(wait=True)
+    for number in range(1, len(batches) + 1):
+        if raw_by_batch[number - 1] is not None:
+            _write_raw_verify(raw_dir, number, raw_by_batch[number - 1])
+        for entry in kept_by_batch[number - 1] or []:
+            kept.append(entry)
+        for entry in refuted_by_batch[number - 1] or []:
+            refuted.append(entry)
+        if record_by_batch[number - 1] is not None:
+            call_records.append(record_by_batch[number - 1])
+    return kept, refuted, call_records

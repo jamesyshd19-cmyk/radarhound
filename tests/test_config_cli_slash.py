@@ -1,0 +1,289 @@
+"""B30: ``rh config`` (show / get / set) and installable ``/rh-*`` commands."""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from radarhound import cli as cli_mod
+from radarhound import config as config_mod
+from radarhound import slash as slash_mod
+
+
+def _workdir(prefix):
+    return Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+
+
+def _write_config(root, text):
+    conf_dir = root / ".radarhound"
+    conf_dir.mkdir(parents=True, exist_ok=True)
+    (conf_dir / "config.toml").write_text(text, encoding="utf-8")
+
+
+@contextlib.contextmanager
+def _chdir(path):
+    old = os.getcwd()
+    os.chdir(str(path))
+    try:
+        yield
+    finally:
+        os.chdir(old)
+
+
+def _run_cli(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli_mod.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+class ParseValueTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = _workdir("rh-test-b30-parse-")
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def test_bool_words(self):
+        for word in ("true", "True", "TRUE", "on", "On", "yes", "YES"):
+            self.assertTrue(config_mod.parse_value("structure_pins", word))
+        for word in ("false", "False", "off", "Off", "no", "NO"):
+            self.assertFalse(config_mod.parse_value("structure_pins", word))
+        with self.assertRaises(ValueError):
+            config_mod.parse_value("structure_pins", "maybe")
+
+    def test_int_and_float(self):
+        self.assertEqual(config_mod.parse_value("parallel", "4"), 4)
+        self.assertEqual(config_mod.parse_value("minutes_per_file", "0.5"), 0.5)
+        with self.assertRaises(ValueError):
+            config_mod.parse_value("parallel", "4.5")
+        with self.assertRaises(ValueError):
+            config_mod.parse_value("minutes_per_file", "abc")
+
+    def test_strlist_forms(self):
+        self.assertEqual(
+            config_mod.parse_value("high_risk", '["a", "b"]'), ["a", "b"])
+        self.assertEqual(
+            config_mod.parse_value("high_risk", "a,b"), ["a", "b"])
+        self.assertEqual(config_mod.parse_value("high_risk", "a"), ["a"])
+        with self.assertRaises(ValueError):
+            config_mod.parse_value("high_risk", '["a", 1]')
+
+    def test_choice_outside_choices(self):
+        with self.assertRaises(ValueError) as raised:
+            config_mod.parse_value("report_mode", "nope")
+        self.assertIn("report_mode", str(raised.exception))
+
+    def test_unknown_key_names_close_match(self):
+        with self.assertRaises(ValueError) as raised:
+            config_mod.parse_value("report_mod", "scout")
+        self.assertIn("report_mode", str(raised.exception))
+
+    def test_str_strips_one_quote_pair(self):
+        self.assertEqual(
+            config_mod.parse_value("target_branch", '"main"'), "main")
+        self.assertEqual(
+            config_mod.parse_value("target_branch", "'main'"), "main")
+        self.assertEqual(
+            config_mod.parse_value("target_branch", "main"), "main")
+
+
+class SetValueTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = _workdir("rh-test-b30-set-")
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def _fixture(self):
+        return (
+            'custom_extra = "keep"\n'
+            'report_mode = "hound"  # "hound": every real finding\n'
+            'code_lines_deep = 300  # more code lines than this\n'
+            '# [engines.muse]\n'
+            '# cmd_tools = ["x"]\n'
+        )
+
+    def test_change_keeps_comment_and_neighbours(self):
+        _write_config(self.tmp, self._fixture())
+        before = (self.tmp / ".radarhound" / "config.toml").read_text(
+            encoding="utf-8").splitlines()
+        config_mod.set_value(self.tmp, "report_mode", "scout")
+        after = (self.tmp / ".radarhound" / "config.toml").read_text(
+            encoding="utf-8").splitlines()
+        self.assertEqual(len(before), len(after))
+        for old, new in zip(before, after):
+            if old.startswith("report_mode"):
+                self.assertIn('report_mode = "scout"', new)
+                self.assertIn('# "hound": every real finding', new)
+            else:
+                self.assertEqual(old, new)
+
+    def test_insert_before_first_table(self):
+        _write_config(
+            self.tmp,
+            'target_branch = "main"  # base branch\n'
+            "[engines.claude]\n"
+            'model = "d-2"\n',
+        )
+        config_mod.set_value(self.tmp, "report_mode", "scout")
+        lines = (self.tmp / ".radarhound" / "config.toml").read_text(
+            encoding="utf-8").splitlines()
+        table_at = next(
+            i for i, line in enumerate(lines)
+            if line.strip() == "[engines.claude]")
+        inserted_at = next(
+            i for i, line in enumerate(lines)
+            if line.startswith("report_mode"))
+        self.assertLess(inserted_at, table_at)
+        self.assertEqual(config_mod.load(self.tmp).report_mode, "scout")
+
+    def test_insert_at_end_when_no_table(self):
+        _write_config(self.tmp, 'target_branch = "main"  # base\n')
+        config_mod.set_value(self.tmp, "report_mode", "scout")
+        lines = (self.tmp / ".radarhound" / "config.toml").read_text(
+            encoding="utf-8").splitlines()
+        self.assertTrue(lines[-1].startswith("report_mode"))
+        self.assertEqual(config_mod.load(self.tmp).report_mode, "scout")
+
+    def test_bad_value_rolls_back_byte_identical(self):
+        _write_config(
+            self.tmp,
+            'router = "docs"  # router help\n'
+            'report_mode = "hound"  # mode help\n',
+        )
+        path = self.tmp / ".radarhound" / "config.toml"
+        old_bytes = path.read_bytes()
+        with self.assertRaises(ValueError):
+            config_mod.set_value(self.tmp, "router", "zzz")
+        self.assertEqual(path.read_bytes(), old_bytes)
+
+    def test_missing_file(self):
+        with self.assertRaises(ValueError) as raised:
+            config_mod.set_value(self.tmp, "report_mode", "scout")
+        self.assertIn("rh init", str(raised.exception))
+
+
+class DescribeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = _workdir("rh-test-b30-desc-")
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def test_source_and_help(self):
+        _write_config(self.tmp, 'report_mode = "scout"  # mode help\n')
+        rows = config_mod.describe(self.tmp)
+        by_key = {row["key"]: row for row in rows}
+        self.assertEqual(by_key["report_mode"]["source"], "file")
+        self.assertEqual(by_key["report_mode"]["value"], "scout")
+        self.assertEqual(by_key["parallel"]["source"], "default")
+        helps = config_mod.key_help()
+        self.assertTrue(helps.get("report_mode"))
+        self.assertEqual(
+            by_key["report_mode"]["help"], helps["report_mode"])
+        self.assertEqual(
+            list(by_key), [row["key"] for row in rows])
+        self.assertEqual(
+            by_key["report_mode"]["choices"], ["hound", "scout"])
+        self.assertIsNone(by_key["parallel"]["choices"])
+
+
+class CliConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = _workdir("rh-test-b30-cli-")
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def test_get_set_and_bad_value(self):
+        _write_config(self.tmp, 'report_mode = "hound"  # mode help\n')
+        with _chdir(self.tmp):
+            code, out, _err = _run_cli(["config", "get", "report_mode"])
+            self.assertEqual(code, 0)
+            self.assertIn('"hound"', out)
+            code, out, _err = _run_cli(["config", "set", "report_mode",
+                                        "scout"])
+            self.assertEqual(code, 0)
+            self.assertIn("report_mode", out)
+            self.assertIn("scout", out)
+            self.assertEqual(config_mod.load(self.tmp).report_mode, "scout")
+            code, out, err = _run_cli(["config", "set", "report_mode",
+                                       "nope"])
+            self.assertEqual(code, 2)
+            self.assertIn("report_mode", out + err)
+
+    def test_show_and_json(self):
+        _write_config(self.tmp, 'report_mode = "scout"  # mode help\n')
+        with _chdir(self.tmp):
+            code, out, _err = _run_cli(["config", "show"])
+            self.assertEqual(code, 0)
+            self.assertIn("report_mode", out)
+            code, out, _err = _run_cli(["config", "show", "--json"])
+            self.assertEqual(code, 0)
+            rows = json.loads(out)
+            by_key = {row["key"]: row for row in rows}
+            self.assertEqual(by_key["report_mode"]["value"], "scout")
+
+
+class SlashTest(unittest.TestCase):
+    def setUp(self):
+        self.shadow = _workdir("rh-test-b30-shadow-")
+        self.addCleanup(shutil.rmtree, str(self.shadow), True)
+        self.cmds = _workdir("rh-test-b30-cmds-")
+        self.addCleanup(shutil.rmtree, str(self.cmds), True)
+
+    def _names(self, prefix="rh"):
+        return ["%s-%s.md" % (prefix, name) for name in (
+            "review", "mode", "hunt", "pre", "scope", "depth",
+            "status", "config")]
+
+    def test_install_and_refresh(self):
+        _write_config(self.shadow, 'report_mode = "hound"  # mode help\n')
+        with _chdir(self.shadow):
+            code, _out, _err = _run_cli(
+                ["slash", "install", "--dir", str(self.cmds)])
+            self.assertEqual(code, 0)
+            for name in self._names():
+                self.assertTrue((self.cmds / name).is_file(), name)
+            mode_text = (self.cmds / "rh-mode.md").read_text(
+                encoding="utf-8")
+            self.assertIn("argument-hint", mode_text)
+            self.assertIn("hound", mode_text)
+            code, _out, _err = _run_cli(
+                ["config", "set", "report_mode", "scout"])
+            self.assertEqual(code, 0)
+            mode_text = (self.cmds / "rh-mode.md").read_text(
+                encoding="utf-8")
+            self.assertIn("scout", mode_text)
+
+    def test_review_command_waits_then_reads_the_report(self):
+        _write_config(self.shadow, 'max_minutes = 45  # time budget\n')
+        with _chdir(self.shadow):
+            code, _out, _err = _run_cli(
+                ["slash", "install", "--dir", str(self.cmds)])
+            self.assertEqual(code, 0)
+        text = (self.cmds / "rh-review.md").read_text(encoding="utf-8")
+        self.assertIn("radarhound.cli review $ARGUMENTS", text)
+        self.assertIn("up to 45 minutes", text)
+        self.assertIn("in the background", text)
+        self.assertIn("Read that file", text)
+        self.assertIn("shell metacharacter", text)
+        self.assertTrue(slash_mod._is_generated(text))
+
+    def test_non_generated_left_untouched(self):
+        _write_config(self.shadow, 'report_mode = "hound"  # mode help\n')
+        foreign = "# my own command\nDo not touch.\n"
+        (self.cmds / "rh-mode.md").write_text(foreign, encoding="utf-8")
+        with _chdir(self.shadow):
+            code, out, err = _run_cli(
+                ["slash", "install", "--dir", str(self.cmds)])
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                (self.cmds / "rh-mode.md").read_text(encoding="utf-8"),
+                foreign)
+            self.assertIn("rh-mode.md", out + err)
+            for name in self._names():
+                if name == "rh-mode.md":
+                    continue
+                self.assertTrue((self.cmds / name).is_file(), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

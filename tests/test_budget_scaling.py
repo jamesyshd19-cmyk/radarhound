@@ -1,0 +1,412 @@
+"""B15: the call budget scales with the range, an unfinished review is
+loud, and four missed shapes are asked."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from radarhound import budget as budget_mod
+from radarhound import config as config_mod
+from radarhound import output as output_mod
+from radarhound.chunking import Chunk
+from radarhound.passes import hunt as hunt_mod
+from radarhound.passes import questions as qmod
+from radarhound.router import Decision
+from radarhound.scope import ChangedFile, Scope
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _make_repo():
+    repo = Path(tempfile.mkdtemp(prefix="rh-test-b15-")).resolve()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "RH Test")
+    _git(repo, "config", "user.email", "rh-test@example.com")
+    (repo / "app.py").write_text("print(1)\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "checkout", "-b", "feat")
+    (repo / "app.py").write_text("print(2)\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "head change")
+    return repo
+
+
+def _write_config(repo, text):
+    confdir = repo / ".radarhound"
+    confdir.mkdir(parents=True, exist_ok=True)
+    (confdir / "config.toml").write_text(text, encoding="utf-8")
+
+
+def _scope(n_files=2):
+    files = [
+        ChangedFile(path="f%d.py" % i, added=5, deleted=0, status="M")
+        for i in range(n_files)
+    ]
+    return Scope(
+        base_sha="b" * 40, head_sha="h" * 40, range_from="b" * 40,
+        files=files,
+    )
+
+
+def _decision():
+    return Decision(review=True, depth="deep", reason="review: x; depth deep")
+
+
+def _payload(status="incomplete", hunt_mode="questions", **extra):
+    scope = _scope()
+    chunks = [Chunk(files=["f0.py"], diff_lines=12),
+              Chunk(files=["f1.py"], diff_lines=1)]
+    payload = output_mod.build_payload(
+        "r1", scope, _decision(), chunks, [], [], [], [], [],
+        None, {"hunt": "fake", "verify": "fake"}, 2.5,
+        status=status, hunt_mode=hunt_mode,
+    )
+    payload.update(extra)
+    return payload, chunks, scope
+
+
+class EffectiveCallsTest(unittest.TestCase):
+    def test_scales_with_files(self):
+        self.assertEqual(
+            budget_mod.effective_max_calls(40, 4, 149, 1500), 596)
+
+    def test_base_wins_for_small_range(self):
+        self.assertEqual(
+            budget_mod.effective_max_calls(400, 4, 2, 1500), 400)
+
+    def test_ceiling_caps_a_huge_range(self):
+        self.assertEqual(
+            budget_mod.effective_max_calls(40, 4, 1000, 1500), 1500)
+
+    def test_zero_per_file_turns_scaling_off(self):
+        self.assertEqual(
+            budget_mod.effective_max_calls(40, 0, 149, 1500), 40)
+
+    def test_ceiling_never_lowers_the_base(self):
+        self.assertEqual(
+            budget_mod.effective_max_calls(2000, 4, 10, 1500), 2000)
+
+    def test_bad_inputs_fall_back_to_base(self):
+        self.assertEqual(
+            budget_mod.effective_max_calls(40, "x", 149, 1500), 40)
+        self.assertEqual(
+            budget_mod.effective_max_calls(40, 4, "x", 1500), 40)
+        self.assertEqual(
+            budget_mod.effective_max_calls(40, 4, 149, "x"), 40)
+        self.assertEqual(
+            budget_mod.effective_max_calls(40, None, 149, 1500), 40)
+
+
+class EffectiveMinutesTest(unittest.TestCase):
+    def test_scales_with_files(self):
+        self.assertEqual(
+            budget_mod.effective_max_minutes(30, 0.5, 149, 240), 74.5)
+
+    def test_base_wins_for_small_range(self):
+        self.assertEqual(
+            budget_mod.effective_max_minutes(120, 0.5, 2, 240), 120)
+
+    def test_ceiling_caps_a_huge_range(self):
+        self.assertEqual(
+            budget_mod.effective_max_minutes(30, 0.5, 1000, 240), 240)
+
+    def test_zero_per_file_turns_scaling_off(self):
+        self.assertEqual(
+            budget_mod.effective_max_minutes(30, 0, 149, 240), 30)
+
+    def test_bad_inputs_fall_back_to_base(self):
+        self.assertEqual(
+            budget_mod.effective_max_minutes(30, "x", 149, 240), 30)
+        self.assertEqual(
+            budget_mod.effective_max_minutes(30, 0.5, None, 240), 30)
+
+
+class ConfigB15Test(unittest.TestCase):
+    def test_defaults(self):
+        cfg = config_mod.default_config()
+        self.assertEqual(cfg.calls_per_file, 4)
+        self.assertEqual(cfg.max_calls_ceiling, 1500)
+        self.assertEqual(cfg.minutes_per_file, 0.5)
+        self.assertEqual(cfg.max_minutes_ceiling, 240)
+
+    def test_load_from_toml(self):
+        repo = Path(tempfile.mkdtemp(prefix="rh-test-b15-cfg-")).resolve()
+        self.addCleanup(shutil.rmtree, str(repo), True)
+        _write_config(
+            repo,
+            "calls_per_file = 7\nmax_calls_ceiling = 900\n"
+            "minutes_per_file = 1.5\nmax_minutes_ceiling = 90\n",
+        )
+        cfg = config_mod.load(repo)
+        self.assertEqual(cfg.calls_per_file, 7)
+        self.assertEqual(cfg.max_calls_ceiling, 900)
+        self.assertEqual(cfg.minutes_per_file, 1.5)
+        self.assertEqual(cfg.max_minutes_ceiling, 90)
+
+    def test_wrong_types_exit_2(self):
+        for text in ("calls_per_file = \"lots\"\n",
+                     "max_calls_ceiling = true\n",
+                     "minutes_per_file = \"lots\"\n",
+                     "max_minutes_ceiling = [1]\n"):
+            repo = Path(tempfile.mkdtemp(prefix="rh-test-b15-cfg-")).resolve()
+            self.addCleanup(shutil.rmtree, str(repo), True)
+            _write_config(repo, text)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                with self.assertRaises(SystemExit) as raised:
+                    config_mod.load(repo)
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_new_keys_in_type_map_and_toml(self):
+        import tomllib
+
+        for key in ("calls_per_file", "max_calls_ceiling",
+                    "minutes_per_file", "max_minutes_ceiling"):
+            self.assertIn(key, config_mod._KNOWN_TYPES)
+        self.assertEqual(config_mod._KNOWN_TYPES["minutes_per_file"],
+                         "float")
+        data = tomllib.loads(config_mod.DEFAULT_TOML)
+        self.assertEqual(data["calls_per_file"], 4)
+        self.assertEqual(data["max_calls_ceiling"], 1500)
+        self.assertEqual(data["minutes_per_file"], 0.5)
+        self.assertEqual(data["max_minutes_ceiling"], 240)
+        self.assertEqual(config_mod.render_toml({}), config_mod.DEFAULT_TOML)
+
+
+class EffectiveBudgetsHelperTest(unittest.TestCase):
+    def test_scales_by_scope_files(self):
+        from radarhound import review as review_mod
+
+        cfg = config_mod.default_config()
+        _call, _minute = review_mod._effective_budgets(cfg, _scope(149))
+        self.assertEqual(_call, 596)
+        self.assertEqual(_minute, 74.5)
+
+
+class IncompleteWarningTest(unittest.TestCase):
+    def _questions_payload(self):
+        return _payload(
+            status="incomplete", hunt_mode="questions",
+            hunt_failures=[],
+            probe_failures=[{"question": 1}, {"question": 2}],
+            probe_skipped=[{"question": i} for i in range(3, 40)],
+            questions=[{"kept": True, "rank": i} for i in range(1, 511)],
+            budget_hit="max_calls_per_review reached (400)",
+            call_budget=596, minute_budget=74.5,
+            call_budget_base=40, calls_per_file=4,
+            max_calls_ceiling=1500, minute_budget_base=30,
+            minutes_per_file=0.5, max_minutes_ceiling=240,
+        )
+
+    def test_questions_first_line_names_unanswered(self):
+        payload, chunks, scope = self._questions_payload()
+        text = output_mod.render_markdown(payload, chunks, scope)
+        first = text.splitlines()[0]
+        self.assertEqual(
+            first,
+            "> INCOMPLETE REVIEW: 39 of 510 questions not answered "
+            "(max_calls_per_review reached (400)). "
+            "This is not a clean result.",
+        )
+        self.assertIn(
+            "Call budget: 596 (40 base, 4/file x 2 files, ceiling 1500)",
+            text,
+        )
+        self.assertIn(
+            "Time budget: 74.5 min (30 base, 0.5/file, ceiling 240)",
+            text,
+        )
+
+    def test_sweep_mode_uses_hunt_chunks(self):
+        payload, chunks, scope = _payload(
+            status="incomplete", hunt_mode="sweep",
+            hunt_failures=[{"chunk": 1}, {"chunk": 2}],
+            hunt_skipped=[3], chunks=None,
+        )
+        payload["chunks"] = [{"files": ["a.py"], "diff_lines": 1}] * 4
+        text = output_mod.render_markdown(payload, chunks, scope)
+        self.assertEqual(
+            text.splitlines()[0],
+            "> INCOMPLETE REVIEW: 3 of 4 hunt chunks not answered "
+            "(engine failures). This is not a clean result.",
+        )
+
+    def test_reviewed_payload_has_no_warning(self):
+        payload, chunks, scope = _payload(status="reviewed")
+        text = output_mod.render_markdown(payload, chunks, scope)
+        self.assertNotIn("INCOMPLETE", text)
+        self.assertIsNone(output_mod.incomplete_warning(payload))
+        self.assertNotIn("Call budget:", text)
+        self.assertNotIn("Time budget:", text)
+
+    def test_verify_only_names_verify_batches(self):
+        payload, chunks, scope = _payload(
+            status="incomplete", hunt_mode="questions",
+            probe_failures=[], probe_skipped=[],
+            questions=[{"kept": True}],
+            verify_failures=[{"batch": 1}, {"batch": 2}],
+        )
+        text = output_mod.render_markdown(payload, chunks, scope)
+        self.assertEqual(
+            text.splitlines()[0],
+            "> INCOMPLETE REVIEW: 2 verify batches failed. "
+            "This is not a clean result.",
+        )
+
+    def test_both_kinds_appends_verify_count(self):
+        payload, chunks, scope = _payload(
+            status="incomplete", hunt_mode="questions",
+            probe_failures=[{"question": 1}], probe_skipped=[],
+            questions=[{"kept": True} for _ in range(5)],
+            verify_failures=[{"batch": 1}, {"batch": 2}],
+        )
+        text = output_mod.render_markdown(payload, chunks, scope)
+        self.assertEqual(
+            text.splitlines()[0],
+            "> INCOMPLETE REVIEW: 1 of 5 questions not answered "
+            "(engine failures); 2 verify batches failed. "
+            "This is not a clean result.",
+        )
+
+    def test_warning_agrees_with_report_line(self):
+        payload, chunks, _scope = self._questions_payload()
+        self.assertEqual(
+            output_mod.incomplete_warning(payload),
+            output_mod.render_markdown(payload, chunks, _scope
+                                       ).splitlines()[0],
+        )
+
+    def test_summary_tuple(self):
+        payload, _chunks, _scope = self._questions_payload()
+        self.assertEqual(
+            output_mod.incomplete_summary(payload),
+            (39, 510, "questions",
+             "max_calls_per_review reached (400)", 0),
+        )
+        reviewed, _, _ = _payload(status="reviewed")
+        self.assertIsNone(output_mod.incomplete_summary(reviewed))
+
+
+class AskPrefixB15Test(unittest.TestCase):
+    KEY_PHRASES = (
+        "eligibility check",
+        "only one branch",
+        "reset the related selection",
+        "different source or moment",
+    )
+
+    def test_prefix_holds_the_four_new_phrases(self):
+        prefix = qmod.load_ask_prefix()
+        for phrase in self.KEY_PHRASES:
+            self.assertIn(phrase, prefix)
+        positions = [prefix.index(phrase) for phrase in self.KEY_PHRASES]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_lenses_hold_the_short_forms(self):
+        lenses = hunt_mod.load_code_lenses()
+        self.assertIn("contracts and siblings", lenses)
+        for phrase in self.KEY_PHRASES:
+            self.assertIn(phrase, lenses)
+
+    def test_built_ask_task_contains_new_shapes(self):
+        scope_files = [ChangedFile(path="a.py", added=2, deleted=0,
+                                   status="M")]
+        task = qmod.build_ask_task(["a.py"], "diff text", scope_files,
+                                   per_chunk=6)
+        for phrase in self.KEY_PHRASES:
+            self.assertIn(phrase, task)
+
+
+class ReviewInfoB15Test(unittest.TestCase):
+    def _incomplete_repo(self):
+        from radarhound.cli import main as cli_main
+        from radarhound import canary as canary_mod
+        from radarhound.engines.fake import FakeEngine
+
+        repo = _make_repo()
+        old_cwd = Path.cwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, old_cwd)
+        self.addCleanup(shutil.rmtree, str(repo), True)
+        self.assertEqual(cli_main(["init"]), 0)
+        _write_config(
+            repo,
+            'hunt_engines = ["fake"]\nverify_engine = "fake"\n'
+            'hunt_mode = "sweep"\n',
+        )
+        (repo / ".radarhound" / "canary.json").write_text(
+            json.dumps({"fake": {
+                "engine": "fake", "find": True, "write_blocked": True,
+                "shell_blocked": True, "effort_names": [],
+                "seconds": 0.1, "help_excerpt": "",
+                "ts": "2026-01-01T00:00:00+00:00",
+                "cmd_hash": canary_mod.engine_cmd_hash(FakeEngine())}}),
+            encoding="utf-8")
+        from radarhound import engines as engines_mod
+
+        engines_mod.register(
+            "fake", FakeEngine(responses={"*": "plain prose, no json"}))
+        self.addCleanup(engines_mod.unregister, "fake")
+        return repo
+
+    def test_info_exposes_unanswered_asked_unit_reason(self):
+        from radarhound.review import run_review
+
+        self._incomplete_repo()
+        with redirect_stdout(io.StringIO()):
+            with redirect_stderr(io.StringIO()):
+                info = run_review()
+        self.assertEqual(info["status"], "incomplete")
+        self.assertGreater(info["unanswered"], 0)
+        self.assertEqual(info["asked"], len(info["chunks"]))
+        self.assertEqual(info["unit"], "hunt chunks")
+        self.assertEqual(info["incomplete_reason"], "engine failures")
+
+    def test_cli_warns_on_stderr_and_stays_exit_1(self):
+        from radarhound.cli import main as cli_main
+
+        self._incomplete_repo()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out):
+            with redirect_stderr(err):
+                code = cli_main(["review"])
+        self.assertEqual(code, 1)
+        warning = None
+        for line in err.getvalue().splitlines():
+            if line.startswith("> INCOMPLETE REVIEW:"):
+                warning = line
+        self.assertIsNotNone(warning)
+        self.assertIn("hunt chunks not answered", warning)
+        self.assertIn("This is not a clean result.", warning)
+
+    def test_readme_lists_exit_codes(self):
+        readme = Path(__file__).resolve().parent.parent / "README.md"
+        self.assertTrue(readme.is_file())
+        text = readme.read_text(encoding="utf-8")
+        self.assertIn(
+            "Exit codes: 0 reviewed, 1 incomplete or failed calls, "
+            "2 refused or git error",
+            text,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

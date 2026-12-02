@@ -1,0 +1,678 @@
+"""Project review rules: a rules YAML and guideline files (B8).
+
+``load_rules`` reads the rules YAML's path instructions and guideline
+files from a review snapshot; ``rules_for_chunk`` renders the subset that
+applies to one chunk. Never raises for I/O or parse problems: each is one
+entry in ``Rules.errors`` and that source is skipped.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class Rules:
+    """Loaded project rules."""
+
+    path_instructions: list = field(default_factory=list)
+    guidelines: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+    profile: str = ""
+
+
+class _Parsed(dict):
+    """A dict carrying YAML-subset parse errors."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.errors: list = []
+
+
+def _indent_of(line):
+    stripped = line.lstrip(" \t")
+    return len(line) - len(stripped)
+
+
+def _process_scalar(raw):
+    s = str(raw).strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"')
+                        or (s[0] == "'" and s[-1] == "'")):
+        return s[1:-1]
+    if s.startswith("#"):
+        return ""
+    hash_idx = s.find(" #")
+    if hash_idx != -1:
+        s = s[:hash_idx].rstrip()
+    # tab before hash also starts a comment
+    tab_idx = s.find("\t#")
+    if tab_idx != -1:
+        s = s[:tab_idx].rstrip()
+    return s
+
+
+def _is_unsupported_scalar(stripped):
+    return bool(stripped) and stripped[0] in "&*!{["
+
+
+def _parse_rules_yaml(text, errors=None):
+    """Parse the small YAML subset used by B8. Returns a dict.
+
+    ``errors`` optionally receives one entry per skipped line (naming the
+    1-based line number). The returned dict is a plain ``dict`` subclass
+    whose ``.errors`` attribute holds the same entries.
+    """
+    if errors is None:
+        ext_errors: list = []
+    else:
+        ext_errors = errors
+    local_errors: list = []
+    lines = str(text or "").splitlines()
+    total = len(lines)
+    root: dict = {}
+
+    def collect_block(start_idx, key_indent):
+        collected = []
+        j = start_idx
+        while j < total:
+            line = lines[j]
+            if line.strip() == "":
+                collected.append(None)
+                j += 1
+                continue
+            ind = _indent_of(line)
+            if ind <= key_indent:
+                break
+            collected.append((ind, line))
+            j += 1
+        nonblank = [ind for item in collected
+                    if item is not None for ind, _ in [item]]
+        if not nonblank:
+            return "", j
+        common = min(nonblank)
+        out = []
+        for item in collected:
+            if item is None:
+                out.append("")
+            else:
+                _ind, line = item
+                out.append(line[common:] if len(line) >= common else "")
+        while out and out[-1] == "":
+            out.pop()
+        if not out:
+            return "", j
+        return "\n".join(out) + "\n", j
+
+    def parse_map(idx, map_indent, container):
+        while idx < total:
+            line = lines[idx]
+            if line.strip() == "":
+                idx += 1
+                continue
+            stripped_full = line.lstrip(" \t")
+            if stripped_full.startswith("#"):
+                idx += 1
+                continue
+            ind = _indent_of(line)
+            if ind < map_indent:
+                break
+            if ind > map_indent:
+                local_errors.append(
+                    "line %d: unexpected indent, skipped" % (idx + 1))
+                idx += 1
+                continue
+            content = line[ind:].rstrip()
+            if content.startswith("-"):
+                # A list starts here; end of this map.
+                break
+            if ":" not in content:
+                local_errors.append(
+                    "line %d: expected 'key: value', skipped" % (idx + 1))
+                idx += 1
+                continue
+            key_part, _, after = content.partition(":")
+            key = key_part.strip()
+            if len(key) >= 2 and ((key[0] == '"' and key[-1] == '"')
+                                  or (key[0] == "'" and key[-1] == "'")):
+                key = key[1:-1]
+            raw = after.strip()
+            lineno = idx + 1
+            if raw == "":
+                # Nested block, list, or empty.
+                j = idx + 1
+                while j < total:
+                    nxt = lines[j]
+                    if nxt.strip() == "":
+                        j += 1
+                        continue
+                    if nxt.lstrip(" \t").startswith("#"):
+                        j += 1
+                        continue
+                    break
+                if j >= total:
+                    container[key] = ""
+                    idx += 1
+                    continue
+                nxt = lines[j]
+                nxt_ind = _indent_of(nxt)
+                nxt_content = nxt[nxt_ind:].rstrip()
+                if nxt_content.startswith("-") and nxt_ind > map_indent:
+                    items, idx = parse_list(j, nxt_ind)
+                    container[key] = items
+                    continue
+                if nxt_ind > map_indent:
+                    sub: dict = {}
+                    idx = parse_map(j, nxt_ind, sub)
+                    container[key] = sub
+                    continue
+                container[key] = ""
+                idx += 1
+                continue
+            if raw and raw[0] in "|>":
+                text_block, idx = collect_block(idx + 1, ind)
+                container[key] = text_block
+                continue
+            if _is_unsupported_scalar(raw):
+                local_errors.append(
+                    "line %d: unsupported YAML, skipped" % lineno)
+                idx += 1
+                continue
+            container[key] = _process_scalar(raw)
+            idx += 1
+        return idx
+
+    def parse_list(idx, list_indent):
+        items: list = []
+        while idx < total:
+            line = lines[idx]
+            if line.strip() == "":
+                idx += 1
+                continue
+            if line.lstrip(" \t").startswith("#"):
+                idx += 1
+                continue
+            ind = _indent_of(line)
+            if ind < list_indent:
+                break
+            if ind > list_indent:
+                local_errors.append(
+                    "line %d: unexpected indent, skipped" % (idx + 1))
+                idx += 1
+                continue
+            content = line[ind:].rstrip()
+            if not content.startswith("-"):
+                break
+            if content == "-":
+                dash_content = ""
+            elif content.startswith("- ") or content.startswith("-\t"):
+                dash_content = content[2:] if content[1] == " " else content[1:].lstrip(" \t")
+                # content[2:] works for "- "; for tab form recompute
+                if content.startswith("-\t"):
+                    dash_content = content[2:].lstrip(" \t")
+            else:
+                dash_content = content[1:].lstrip(" \t")
+            lineno = idx + 1
+            if dash_content == "":
+                j = idx + 1
+                while j < total:
+                    nxt = lines[j]
+                    if nxt.strip() == "":
+                        j += 1
+                        continue
+                    if nxt.lstrip(" \t").startswith("#"):
+                        j += 1
+                        continue
+                    break
+                if j < total and _indent_of(lines[j]) > list_indent:
+                    nxt = lines[j]
+                    nxt_ind = _indent_of(nxt)
+                    nxt_content = nxt[nxt_ind:].rstrip()
+                    if nxt_content.startswith("-"):
+                        sub_items, idx = parse_list(j, nxt_ind)
+                        items.append(sub_items)
+                    else:
+                        sub = {}
+                        idx = parse_map(j, nxt_ind, sub)
+                        items.append(sub)
+                else:
+                    items.append(None)
+                    idx += 1
+                continue
+            if _is_unsupported_scalar(dash_content.strip()):
+                local_errors.append(
+                    "line %d: unsupported YAML, skipped" % lineno)
+                idx += 1
+                continue
+            if ":" in dash_content:
+                key_part, _, after = dash_content.partition(":")
+                first_key = key_part.strip()
+                if first_key == "":
+                    # e.g. "- : value"; treat as scalar
+                    items.append(_process_scalar(dash_content))
+                    idx += 1
+                    continue
+                first_raw = after.strip()
+                entry: dict = {}
+                idx += 1
+                if first_raw == "":
+                    # value on following lines at +2 or block?
+                    j = idx
+                    while j < total:
+                        nxt = lines[j]
+                        if nxt.strip() == "":
+                            j += 1
+                            continue
+                        if nxt.lstrip(" \t").startswith("#"):
+                            j += 1
+                            continue
+                        break
+                    if j < total:
+                        nxt_ind = _indent_of(lines[j])
+                        nxt_content = lines[j][nxt_ind:].rstrip()
+                        if (nxt_ind == list_indent + 2
+                                and ":" in nxt_content
+                                and not nxt_content.startswith("-")):
+                            pass  # handled by loop below
+                        elif nxt_ind > list_indent and (
+                                nxt_content.startswith("|")
+                                or nxt_content.startswith(">")):
+                            pass
+                    entry[first_key] = ""
+                elif first_raw and first_raw[0] in "|>":
+                    text_block, idx = collect_block(idx, list_indent + 2)
+                    # The block belongs to first_key; key indent is item+2
+                    # Re-collect relative to the dash line instead when
+                    # the header was inline.
+                    entry[first_key] = text_block
+                    # fall through to consume more keys below
+                elif _is_unsupported_scalar(first_raw):
+                    local_errors.append(
+                        "line %d: unsupported YAML, skipped" % lineno)
+                    # skip this pair, keep consuming sibling keys
+                else:
+                    entry[first_key] = _process_scalar(first_raw)
+                # Consume following keys at item indent + 2.
+                want = list_indent + 2
+                while idx < total:
+                    nxt = lines[idx]
+                    if nxt.strip() == "":
+                        idx += 1
+                        continue
+                    if nxt.lstrip(" \t").startswith("#"):
+                        idx += 1
+                        continue
+                    nxt_ind = _indent_of(nxt)
+                    if nxt_ind < want:
+                        break
+                    if nxt_ind > want:
+                        local_errors.append(
+                            "line %d: unexpected indent, skipped"
+                            % (idx + 1))
+                        idx += 1
+                        continue
+                    nxt_content = nxt[nxt_ind:].rstrip()
+                    if nxt_content.startswith("-"):
+                        break
+                    if ":" not in nxt_content:
+                        local_errors.append(
+                            "line %d: expected 'key: value', skipped"
+                            % (idx + 1))
+                        idx += 1
+                        continue
+                    kpart, _, aval = nxt_content.partition(":")
+                    kname = kpart.strip()
+                    if len(kname) >= 2 and (
+                            (kname[0] == '"' and kname[-1] == '"')
+                            or (kname[0] == "'" and kname[-1] == "'")):
+                        kname = kname[1:-1]
+                    rval = aval.strip()
+                    if rval == "":
+                        entry[kname] = ""
+                        idx += 1
+                        continue
+                    if rval and rval[0] in "|>":
+                        text_block, idx = collect_block(idx + 1, nxt_ind)
+                        entry[kname] = text_block
+                        continue
+                    if _is_unsupported_scalar(rval):
+                        local_errors.append(
+                            "line %d: unsupported YAML, skipped" % (idx + 1))
+                        idx += 1
+                        continue
+                    entry[kname] = _process_scalar(rval)
+                    idx += 1
+                items.append(entry)
+                continue
+            items.append(_process_scalar(dash_content))
+            idx += 1
+        return items, idx
+
+    try:
+        parse_map(0, 0, root)
+    except Exception as exc:
+        local_errors.append("line 1: parse failed (%s)" % exc)
+    result = _Parsed(root)
+    result.errors = list(local_errors)
+    try:
+        ext_errors.extend(local_errors)
+    except Exception:
+        pass
+    return result
+
+
+def _enabled_flag(value):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return True
+    text = str(value).strip().lower()
+    if text in ("false", "no", "0", "off", "n"):
+        return False
+    return True
+
+
+def load_profile(base_dir, cfg):
+    """Read ``.radarhound/project.md`` under ``base_dir`` or ""."""
+    try:
+        if not bool(getattr(cfg, "project_profile", True)):
+            return ""
+    except Exception:
+        pass
+    try:
+        max_chars = int(getattr(cfg, "profile_max_chars", 6000))
+    except (TypeError, ValueError):
+        max_chars = 6000
+    if max_chars <= 0:
+        max_chars = 6000
+    try:
+        path = Path(base_dir) / ".radarhound" / "project.md"
+    except Exception:
+        return ""
+    try:
+        if not path.exists():
+            return ""
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    cut = text[:max_chars]
+    break_pos = cut.rfind("\n")
+    if break_pos != -1:
+        cut = cut[:break_pos]
+    return cut
+
+
+def load_rules(repo_dir, cfg, root=None):
+    """Load project rules from ``repo_dir`` using ``cfg``. Never raises."""
+    try:
+        profile = load_profile(root or repo_dir, cfg)
+    except Exception:
+        profile = ""
+    rules = Rules(path_instructions=[], guidelines=[], errors=[], profile=profile)
+    try:
+        repo = Path(repo_dir) if repo_dir is not None else Path(".")
+    except Exception as exc:
+        rules.errors.append("rules: bad repo_dir (%s)" % exc)
+        return rules
+    try:
+        use_yaml = bool(getattr(cfg, "rules_yaml", True))
+    except Exception:
+        use_yaml = True
+    try:
+        extra_patterns = list(getattr(cfg, "rules_files", ["CLAUDE.md"]))
+    except Exception:
+        extra_patterns = ["CLAUDE.md"]
+    if extra_patterns is None:
+        extra_patterns = []
+    norm_extra = []
+    try:
+        for item in list(extra_patterns):
+            norm_extra.append(str(item))
+    except Exception:
+        norm_extra = []
+
+    yaml_patterns: list = []
+    try:
+        if use_yaml:
+            yaml_name = str(getattr(
+                cfg, "rules_yaml_file", ".review-rules.yaml")
+                or ".review-rules.yaml")
+            yaml_path = Path(repo) / yaml_name
+            exists = False
+            try:
+                exists = yaml_path.exists()
+            except Exception:
+                exists = False
+            if exists:
+                try:
+                    text = yaml_path.read_text(
+                        encoding="utf-8", errors="replace")
+                except Exception as exc:
+                    rules.errors.append(
+                        "rules: cannot read %s (%s)" % (yaml_name, exc))
+                    text = None
+                if text is not None:
+                    parse_errors: list = []
+                    try:
+                        data = _parse_rules_yaml(text, parse_errors)
+                    except Exception as exc:
+                        data = {}
+                        parse_errors.append(
+                            "line 1: parse failed (%s)" % exc)
+                    try:
+                        rules.errors.extend(list(parse_errors))
+                    except Exception:
+                        pass
+                    if not isinstance(data, dict):
+                        data = {}
+                    try:
+                        reviews = data.get("reviews")
+                    except Exception:
+                        reviews = None
+                    if isinstance(reviews, dict):
+                        try:
+                            items = reviews.get("path_instructions")
+                        except Exception:
+                            items = None
+                        if isinstance(items, list):
+                            for entry in items:
+                                try:
+                                    if not isinstance(entry, dict):
+                                        continue
+                                    glob = entry.get("path")
+                                    body = entry.get("instructions")
+                                    if glob is None or body is None:
+                                        continue
+                                    rules.path_instructions.append(
+                                        (str(glob), str(body)))
+                                except Exception as exc:
+                                    rules.errors.append(
+                                        "rules: bad path_instructions entry (%s)"
+                                        % exc)
+                    try:
+                        kb = data.get("knowledge_base")
+                    except Exception:
+                        kb = None
+                    enabled = True
+                    guidelines_cfg = None
+                    if isinstance(kb, dict):
+                        try:
+                            guidelines_cfg = kb.get("code_guidelines")
+                        except Exception:
+                            guidelines_cfg = None
+                        if isinstance(guidelines_cfg, dict):
+                            try:
+                                enabled = _enabled_flag(
+                                    guidelines_cfg.get("enabled", True))
+                            except Exception:
+                                enabled = True
+                    if enabled and isinstance(guidelines_cfg, dict):
+                        try:
+                            patterns = guidelines_cfg.get("filePatterns")
+                        except Exception:
+                            patterns = None
+                        if isinstance(patterns, list):
+                            for pat in patterns:
+                                try:
+                                    if isinstance(pat, (dict, list)):
+                                        continue
+                                    yaml_patterns.append(str(pat))
+                                except Exception as exc:
+                                    rules.errors.append(
+                                        "rules: bad filePattern (%s)" % exc)
+    except Exception as exc:
+        rules.errors.append("rules: load failed (%s)" % exc)
+
+    combined = list(yaml_patterns) + list(norm_extra)
+    if not combined and not rules.path_instructions:
+        return rules
+    try:
+        from . import config as config_mod
+    except Exception:
+        config_mod = None
+    try:
+        from .passes import hunt as hunt_mod
+        snapshot_files = hunt_mod.snapshot_files(str(repo))
+    except Exception as exc:
+        rules.errors.append("rules: cannot list snapshot files (%s)" % exc)
+        return rules
+    seen = set()
+    for pattern in combined:
+        try:
+            pat = str(pattern)
+        except Exception:
+            continue
+        matches = []
+        try:
+            for candidate in snapshot_files or []:
+                try:
+                    text_path = str(candidate).replace("\\", "/")
+                    if config_mod is not None:
+                        hit = config_mod.match_glob(text_path, pat)
+                    else:
+                        hit = False
+                    if hit and text_path not in seen:
+                        matches.append(text_path)
+                except Exception:
+                    continue
+        except Exception as exc:
+            rules.errors.append("rules: bad pattern %r (%s)" % (pat, exc))
+            continue
+        try:
+            matches.sort()
+        except Exception:
+            pass
+        for relpath in matches:
+            if relpath in seen:
+                continue
+            seen.add(relpath)
+            try:
+                body = (Path(repo) / relpath).read_text(
+                    encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                rules.errors.append(
+                    "rules: cannot read %s (%s)" % (relpath, exc))
+                continue
+            except Exception as exc:
+                rules.errors.append(
+                    "rules: cannot read %s (%s)" % (relpath, exc))
+                continue
+            rules.guidelines.append((relpath, body))
+    return rules
+
+
+def rules_for_chunk(rules, chunk_files, max_chars):
+    """Render the rules applying to ``chunk_files``. Empty when none."""
+    try:
+        max_int = int(max_chars)
+    except (TypeError, ValueError):
+        max_int = 40000
+    if max_int <= 0:
+        max_int = 40000
+    try:
+        files = [str(p).replace("\\", "/") for p in (chunk_files or [])]
+    except Exception:
+        files = []
+    try:
+        instructions = list(getattr(rules, "path_instructions", []) or [])
+    except Exception:
+        instructions = []
+    try:
+        guides = list(getattr(rules, "guidelines", []) or [])
+    except Exception:
+        guides = []
+    try:
+        profile = str(getattr(rules, "profile", "") or "")
+    except Exception:
+        profile = ""
+    if not instructions and not guides and not profile:
+        return ""
+    try:
+        from . import config as config_mod
+    except Exception:
+        config_mod = None
+    kept = []
+    for entry in instructions:
+        try:
+            glob, body = entry
+        except (TypeError, ValueError):
+            continue
+        try:
+            gtext = str(glob)
+        except Exception:
+            continue
+        hit = False
+        for path in files:
+            try:
+                if config_mod is not None:
+                    if config_mod.match_glob(path, gtext):
+                        hit = True
+                        break
+                else:
+                    if path == gtext:
+                        hit = True
+                        break
+            except Exception:
+                continue
+        if hit:
+            kept.append((gtext, str(body) if body is not None else ""))
+    if not kept and not guides and not profile:
+        return ""
+    lines = []
+    if profile:
+        lines.extend(["## Project profile", "", profile.rstrip(), ""])
+    if kept or guides:
+        lines.extend([
+            "## Project review rules",
+            "",
+            "These are this team's own review rules: the defect classes it finds most often. Check each changed line",
+            "against every rule that applies to its file.",
+            "",
+        ])
+    for glob, body in kept:
+        lines.append("### Files matching %s" % glob)
+        lines.append("")
+        lines.append(str(body).rstrip())
+        lines.append("")
+    for entry in guides:
+        try:
+            relpath, body = entry
+        except (TypeError, ValueError):
+            continue
+        lines.append("## Project guidelines (%s)" % relpath)
+        lines.append("")
+        lines.append(str(body).rstrip() if body is not None else "")
+        lines.append("")
+    text = "\n".join(lines)
+    if len(text) <= max_int:
+        return text
+    cut = text[:max_int]
+    break_pos = cut.rfind("\n")
+    if break_pos != -1:
+        cut = cut[:break_pos]
+    cut = cut.rstrip()
+    return cut + "\n[rules cut at %d chars]" % max_int

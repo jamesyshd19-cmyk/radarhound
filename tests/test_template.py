@@ -1,0 +1,273 @@
+"""Template engines: argv, pairs, cwd, inline, ANSI, errors, timeout."""
+
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from radarhound.engines.template import (
+    EngineError,
+    SHIPPED_ENGINES,
+    TemplateEngine,
+    shipped_default,
+    strip_ansi,
+)
+
+
+def _workdir(prefix):
+    path = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+    return path
+
+
+class TemplateArgvTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = _workdir("rh-test-template-")
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def test_muse_tools_argv(self):
+        engine = TemplateEngine("muse", shipped_default("muse"))
+        argv, stdin_text, env = engine.build_command(
+            "do the thing", self.tmp, "readonly", model="m1", effort="high",
+            task_name="task.md")
+        self.assertEqual(argv, [
+            "opencode", "run", "--agent", "rhread", "--model", "m1",
+            "--variant", "high", "--dir", str(self.tmp), "--",
+            "Read the file .rh/task.md in this directory and follow it "
+            "exactly. Answer only in the format it asks for.",
+        ])
+        self.assertIsNone(stdin_text)
+        self.assertIn("OPENCODE_CONFIG", env)
+        self.assertTrue(
+            str(env["OPENCODE_CONFIG"]).endswith(
+                "opencode-readonly.json"))
+        self.assertTrue(Path(env["XDG_CONFIG_HOME"]).is_dir())
+        self.assertEqual(env["OPENCODE_DISABLE_CLAUDE_CODE"], "1")
+
+    def test_muse_notools_uses_task_file(self):
+        engine = TemplateEngine("muse", shipped_default("muse"))
+        argv, stdin_text, _env = engine.build_command(
+            "full task text", self.tmp, "none")
+        self.assertIn("-f", argv)
+        task_file = Path(argv[argv.index("-f") + 1])
+        self.assertTrue(task_file.is_file())
+        self.assertEqual(
+            task_file.read_text(encoding="utf-8"), "full task text")
+        self.assertNotIn("full task text", argv)
+
+    def test_muse_both_forms_readonly_shape(self):
+        tools = TemplateEngine("muse", shipped_default("muse"))
+        argv_tools, _s, env_tools = tools.build_command(
+            "t", self.tmp, "readonly")
+        self.assertIn("--agent", argv_tools)
+        self.assertEqual(
+            argv_tools[argv_tools.index("--agent") + 1], "rhread")
+        self.assertIn("OPENCODE_CONFIG", env_tools)
+        self.assertTrue(
+            str(env_tools["OPENCODE_CONFIG"]).endswith(
+                "opencode-readonly.json"))
+        argv_no, _s2, env_no = tools.build_command(
+            "t", self.tmp, "none")
+        self.assertIn("--agent", argv_no)
+        self.assertEqual(
+            argv_no[argv_no.index("--agent") + 1], "rhread")
+        self.assertIn("OPENCODE_CONFIG", env_no)
+        self.assertTrue(
+            str(env_no["OPENCODE_CONFIG"]).endswith(
+                "opencode-readonly.json"))
+
+    def test_opencode_notools_uses_file_form(self):
+        engine = TemplateEngine("opencode", shipped_default("opencode"))
+        long_task = "x" * 50000
+        argv, _stdin, _env = engine.build_command(
+            long_task, self.tmp, "none")
+        self.assertIn("-f", argv)
+        task_file = Path(argv[argv.index("-f") + 1])
+        self.assertTrue(task_file.is_file())
+        self.assertEqual(
+            task_file.read_text(encoding="utf-8"), long_task)
+
+    def test_opencode_both_forms_use_rhread_agent(self):
+        engine = TemplateEngine("opencode", shipped_default("opencode"))
+        argv_tools, _s, _e = engine.build_command(
+            "t", self.tmp, "readonly")
+        self.assertIn("--agent", argv_tools)
+        self.assertEqual(
+            argv_tools[argv_tools.index("--agent") + 1], "rhread")
+        argv_no, _s2, _e2 = engine.build_command(
+            "t", self.tmp, "none")
+        self.assertIn("--agent", argv_no)
+        self.assertEqual(argv_no[argv_no.index("--agent") + 1], "rhread")
+        self.assertIn("-f", argv_no)
+
+    def test_empty_model_drops_flag_pair(self):
+        engine = TemplateEngine("codex", shipped_default("codex"))
+        argv, _stdin, _env = engine.build_command(
+            "some task", self.tmp, "none", model="", effort="")
+        self.assertNotIn("-m", argv)
+        self.assertEqual(argv[-1], "some task")
+        self.assertEqual(argv[:5], [
+            "codex", "exec", "-s", "read-only", "--skip-git-repo-check"])
+
+    def test_empty_effort_drops_flag_pair(self):
+        engine = TemplateEngine("agy", shipped_default("agy"))
+        argv, _stdin, _env = engine.build_command(
+            "some task", self.tmp, "none", model="mm", effort="")
+        self.assertNotIn("--effort", argv)
+        self.assertEqual(argv[:3], ["agy", "--model", "mm"])
+
+    def test_task_name_used_for_rel_and_file(self):
+        engine = TemplateEngine("muse", shipped_default("muse"))
+        argv, _stdin, _env = engine.build_command(
+            "t", self.tmp, "readonly", task_name="task-3.md")
+        self.assertIn(".rh/task-3.md", argv[-1])
+        self.assertTrue((self.tmp / ".rh" / "task-3.md").is_file())
+
+    def test_opencode_env_placeholders(self):
+        engine = TemplateEngine("opencode", shipped_default("opencode"))
+        _argv, _stdin, env = engine.build_command(
+            "t", self.tmp, "readonly")
+        self.assertIn("OPENCODE_CONFIG", env)
+        self.assertTrue(
+            Path(env["OPENCODE_CONFIG"]).is_file(),
+            env["OPENCODE_CONFIG"],
+        )
+        self.assertTrue(Path(env["XDG_CONFIG_HOME"]).is_dir())
+        self.assertEqual(env["OPENCODE_DISABLE_CLAUDE_CODE"], "1")
+
+    def test_claude_prompt_goes_on_stdin(self):
+        # Claude's shipped spec is tools "readonly": a readonly call takes
+        # the tools-on form (argv holds Read,Grep,Glob; stdin carries the
+        # short task-file prompt naming .rh/, not the task text).
+        engine = TemplateEngine("claude", shipped_default("claude"))
+        argv, stdin_text, _env = engine.build_command(
+            "short task", self.tmp, "readonly")
+        self.assertIn("Read,Grep,Glob", argv)
+        self.assertNotIn("short task", argv)
+        self.assertNotIn("short task", stdin_text)
+        self.assertIn(".rh/", stdin_text)
+        argv_none, stdin_none, _env = engine.build_command(
+            "full task body", self.tmp, "none")
+        self.assertIn("--tools", argv_none)
+        self.assertEqual(stdin_none, "full task body")
+
+    def test_long_inline_without_file_form_fails(self):
+        spec = {
+            "cmd_tools": ["qwen", "{prompt}"],
+            "cmd_notools": ["qwen", "{prompt}"],
+            "tools": "none",
+        }
+        engine = TemplateEngine(
+            "qwen", spec, timeout_s=60, inline_max_chars=10)
+        with self.assertRaises(EngineError) as raised:
+            engine.build_command("x" * 11, self.tmp, "none")
+        self.assertIn("task too long for qwen inline", str(raised.exception))
+
+    def test_long_inline_with_stdin_ok_goes_on_stdin(self):
+        spec = {
+            "cmd_tools": ["qwen", "{prompt}"],
+            "cmd_notools": ["qwen", "{prompt}"],
+            "tools": "none",
+            "stdin_ok": True,
+        }
+        engine = TemplateEngine(
+            "qwen", spec, timeout_s=60, inline_max_chars=10)
+        argv, stdin_text, _env = engine.build_command("x" * 11, self.tmp, "none")
+        self.assertEqual(stdin_text, "x" * 11)
+
+    def test_strip_ansi(self):
+        self.assertEqual(strip_ansi("\x1b[31mhi\x1b[0m"), "hi")
+
+
+class TemplateRunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = _workdir("rh-test-templaterun-")
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def _engine(self, code, **kwargs):
+        spec = {
+            "cmd_tools": [sys.executable, "-c", code],
+            "cmd_notools": [sys.executable, "-c", code],
+            "tools": "readonly",
+        }
+        params = {"timeout_s": 60, "inline_max_chars": 30000}
+        params.update(kwargs)
+        return TemplateEngine("t", spec, **params)
+
+    def test_cwd_is_workdir(self):
+        engine = self._engine("import os; print(os.getcwd())")
+        result = engine.run("task", self.tmp, "readonly")
+        self.assertEqual(result.text, str(self.tmp))
+        self.assertEqual(result.rc, 0)
+
+    def test_tools_none_gets_full_task_inline(self):
+        code = "import sys; print(sys.argv[1])"
+        spec = {
+            "cmd_tools": [sys.executable, "-c", code, "{prompt}"],
+            "cmd_notools": [sys.executable, "-c", code, "{prompt}"],
+            "tools": "readonly",
+        }
+        engine = TemplateEngine(
+            "t", spec, timeout_s=60, inline_max_chars=30000)
+        result = engine.run("hello inline", self.tmp, "none")
+        self.assertEqual(result.text, "hello inline")
+
+    def test_ansi_stripped_and_trimmed(self):
+        engine = self._engine("print('\\x1b[1m hi \\x1b[0m')")
+        result = engine.run("task", self.tmp, "readonly")
+        self.assertEqual(result.text, "hi")
+
+    def test_missing_exe_raises_engine_error(self):
+        spec = {
+            "cmd_tools": ["definitely-missing-rh-exe-xyz", "{prompt}"],
+            "cmd_notools": ["definitely-missing-rh-exe-xyz", "{prompt}"],
+            "tools": "readonly",
+        }
+        engine = TemplateEngine("broken", spec)
+        with self.assertRaises(EngineError) as raised:
+            engine.run("task", self.tmp, "readonly")
+        self.assertIn("broken", str(raised.exception))
+
+    def test_timeout_returns_rc_124(self):
+        engine = self._engine("import time; time.sleep(5)", timeout_s=1)
+        result = engine.run("task", self.tmp, "readonly")
+        self.assertEqual(result.rc, 124)
+
+    def test_env_reaches_subprocess_both_forms(self):
+        import os
+        code = "import os; print(os.environ.get('RH_PROBE',''))"
+        argv = [sys.executable, "-c", code, "{prompt}"]
+        spec = {
+            "cmd_tools": list(argv),
+            "cmd_notools": list(argv),
+            "tools": "readonly",
+            "env": {"RH_PROBE": "seen"},
+        }
+        engine = TemplateEngine(
+            "t", spec, timeout_s=60, inline_max_chars=30000)
+        old = os.environ.pop("RH_PROBE", None)
+        try:
+            result_tools = engine.run("t", self.tmp, "readonly")
+            self.assertEqual(result_tools.text, "seen")
+            result_none = engine.run("t", self.tmp, "none")
+            self.assertEqual(result_none.text, "seen")
+        finally:
+            if old is not None:
+                os.environ["RH_PROBE"] = old
+
+    def test_shipped_table_has_expected_models(self):
+        self.assertEqual(
+            SHIPPED_ENGINES["muse"]["model"],
+            "opencode-go/muse-spark-1.3-contributor",
+        )
+        self.assertEqual(SHIPPED_ENGINES["muse"]["effort"], "")
+        self.assertEqual(
+            SHIPPED_ENGINES["opencode"]["model"],
+            "anthropic/claude-sonnet-5-5",
+        )
+        self.assertEqual(SHIPPED_ENGINES["claude"]["tools"], "readonly")
+        self.assertTrue(SHIPPED_ENGINES["gemini"]["untested"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,140 @@
+# Walkthrough: from install to a learned lesson
+
+This follows one change through a full cycle. You need a git project,
+Python 3.12 or newer, and Claude Code signed in. You do not need to have used
+a code reviewer before.
+
+The numbers in the tables come from one real review of a 14-file change. The
+finding shown is an invented example.
+
+## 1. Install and set up
+
+```text
+uv tool install git+https://github.com/radarhound/radarhound
+```
+
+Then, in your own project:
+
+```text
+rh init
+rh canary
+rh init --refresh
+```
+
+| Command | Script | What it does |
+|---|---|---|
+| `rh init` | `project.py`, `discover.py` | Creates `.radarhound/` with a commented `config.toml`. Scans the repo for rules files such as `CLAUDE.md`, specs, CI files and a backlog file. No model call |
+| `rh canary` | `canary.py` | Builds a throw-away repo and checks that each default engine can find a function, cannot write a file and cannot run a shell command. Writes `canary.json` |
+| `rh init --refresh` | `project.py`, `profile_prefix.md` | One model call that writes a short profile of the project. `rh init` skips it until an engine has passed its canary |
+
+Open `.radarhound/config.toml` and set two keys:
+
+- `target_branch`: the branch your work is merged into.
+- `high_risk`: globs for the files that must always get a deep review, for
+  example payments, sync or sign-in code.
+
+## 2. Review a change
+
+Commit your work on a branch, then:
+
+```text
+rh review --dry-run    # shows the decision and the chunks, writes nothing
+rh review
+```
+
+| Step | Script | Model | Tools | In the example |
+|---|---|---|---|---|
+| Scope: the merge-base with the target branch | `scope.py`, `gitutil.py` | none | none | 14 files |
+| Route: skip docs-only changes, pick light or deep | `router.py`, `chunking.py` | none | none | deep |
+| Snapshot: a detached worktree of the head commit | `snapshot.py` | none | none | |
+| Context: rules, lessons, and tests the change will break | `rules.py`, `lessons.py`, `structure.py` | none | none | |
+| Ask: list risky changed lines as checkable claims | `passes/questions.py`, `ask_prefix.md` | `claude-opus-5-5` | off | 2 calls |
+| Sibling: find same-kind sites the change skipped | `passes/questions.py`, `sibling_prefix.md` | `claude-opus-5-5` | read-only | 4 calls |
+| Probe: check each claim in the code | `passes/questions.py`, `probe_prefix.md` | `claude-sonnet-5-5` | read-only | 20 calls, 3 at a time |
+| Verify: confirm or refute each finding | `passes/verify.py` | `claude-sonnet-5-5` | read-only | 2 calls |
+| Group: one finding per root cause | `passes/group.py`, `group_prefix.md` | `claude-sonnet-5-5` | off | 1 call |
+| Store and report | `findings.py`, `output.py`, `calllog.py` | none | none | 29 calls, 7.0 minutes |
+
+Read-only means the `Read`, `Grep` and `Glob` tools. Every model call is built
+by `engines/template.py` from the engine's command template in config, with
+MCP servers, user settings and slash commands switched off. The prompt is
+written to `.rh/task.md` inside the snapshot, and the snapshot is removed when
+the review ends.
+
+Which model runs which pass is config: `ask_engine`, `hunt_engines`,
+`verify_engine` and `distill_engine`.
+
+## 3. Read the report
+
+`rh review` prints the path of the report, `.radarhound/reviews/<id>.md`. It
+opens with a header:
+
+```text
+Files: 14 Depth: deep Engines: hunt=claude verify=claude Minutes: 7.0 Calls: 29
+Tokens: in 326 (cache read 4,406,868, write 1,102,393) out 127,523, $7.19
+Proposed: 3 fix now, 0 lean, 1 separate task
+```
+
+The cost is what the engine CLI reports at API prices. Each finding gives a
+file and line, a trigger, evidence, a verdict and a proposed call:
+
+```text
+### Minor: Retry button stays enabled while the request is still running
+src/checkout/RetryButton.kt:41-48
+Trigger: tap Retry twice within one second
+Evidence: src/checkout/RetryButton.kt:44 sets enabled = true before the call returns
+Verdict: CONFIRMED
+Call: fix now · quick · introduced · stakes none · rare · silent
+```
+
+Later sections list pre-existing defects, notes on tests and docs, findings
+that are still open from an earlier review, findings you declined before, and
+findings the verifier refuted. The raw output of every call is kept in
+`reviews/<id>.raw/`.
+
+## 4. Record your verdicts
+
+The report ends with a ready-made command for every finding:
+
+```text
+rh feedback 620f6ad12b2c1834 accept --reason "real, fixing"
+rh feedback 0cb3bcedc8d38bf2 decline --reason "stays enabled by design"
+```
+
+`feedback.py` stores each verdict with the finding. A declined finding is not
+raised again.
+
+## 5. Fix and review again
+
+```text
+rh review --scope latest
+```
+
+Only what changed since the last review is hunted. Findings you fixed are
+marked fixed, unfixed ones are listed under "Still open", and declined ones
+under "Suppressed (declined before)".
+
+## 6. It learns
+
+When 5 feedback items are waiting, `distill.py` makes one `claude-sonnet-5-5`
+call with tools off. Accepted findings become "check" lessons and declined ones
+become "suppress" lessons in `.radarhound/memory/lessons.jsonl`. Each later
+hunt loads up to 30 relevant lessons per chunk.
+
+`rh lessons list` shows them; `rh lessons add` and `rh lessons retire` change
+one by hand.
+
+## 7. Keep an eye on it
+
+- `rh stats` prints reviews, findings, time and money.
+- `rh page` writes an HTML page of every option and the recent runs.
+
+## The same cycle from Claude Code
+
+Run `rh slash install --dir .claude/commands` once in the project. Then:
+
+1. `/rh-review` runs the review in the background, reads the report and lists
+   every finding with its proposed call.
+2. Tell Claude which findings to fix and which to decline. It records each
+   verdict with `rh feedback`.
+3. `/rh-review --scope latest` reviews only the fix.

@@ -1,0 +1,110 @@
+"""Scope: merge-base range, incremental range, --full, renames."""
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from radarhound import scope
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _make_repo():
+    repo = Path(tempfile.mkdtemp(prefix="rh-test-scope-")).resolve()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "RH Test")
+    _git(repo, "config", "user.email", "rh-test@example.com")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-m", "base")
+    return repo
+
+
+def _commit(repo, name, content):
+    (repo / name).write_text(content, encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-m", name)
+    return _git(repo, "rev-parse", "HEAD").strip()
+
+
+class ScopeTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = _make_repo()
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+
+    def test_merge_base_range(self):
+        _git(self.repo, "checkout", "-b", "feat")
+        _commit(self.repo, "b.txt", "b\n")
+        result = scope.resolve(self.repo, "main", "feat", False, {})
+        self.assertFalse(result.incremental)
+        expect_base = _git(self.repo, "merge-base", "main", "feat").strip()
+        self.assertEqual(result.base_sha, expect_base)
+        self.assertEqual(result.range_from, expect_base)
+        self.assertEqual([item.path for item in result.files], ["b.txt"])
+
+    def test_incremental_range_and_full_flag(self):
+        _git(self.repo, "checkout", "-b", "feat")
+        first = _commit(self.repo, "b.txt", "b\n")
+        _commit(self.repo, "c.txt", "c\n")
+        inc = scope.resolve(self.repo, "main", "feat", False, {"feat": first})
+        self.assertTrue(inc.incremental)
+        self.assertEqual(inc.range_from, first)
+        self.assertEqual([item.path for item in inc.files], ["c.txt"])
+        full = scope.resolve(self.repo, "main", "feat", True, {"feat": first})
+        self.assertFalse(full.incremental)
+        paths = sorted(item.path for item in full.files)
+        self.assertEqual(paths, ["b.txt", "c.txt"])
+
+    def test_non_ancestor_state_falls_back_to_merge_base(self):
+        _git(self.repo, "checkout", "-b", "feat")
+        _commit(self.repo, "b.txt", "b\n")
+        _git(self.repo, "checkout", "main")
+        _git(self.repo, "checkout", "-b", "other")
+        other_sha = _commit(self.repo, "o.txt", "o\n")
+        result = scope.resolve(
+            self.repo, "main", "feat", False, {"feat": other_sha}
+        )
+        self.assertFalse(result.incremental)
+        expect_base = _git(self.repo, "merge-base", "main", "feat").strip()
+        self.assertEqual(result.range_from, expect_base)
+        self.assertEqual([item.path for item in result.files], ["b.txt"])
+
+    def test_rename_counted_once(self):
+        _git(self.repo, "checkout", "-b", "feat")
+        _git(self.repo, "mv", "a.txt", "renamed.txt")
+        _git(self.repo, "commit", "-m", "rename")
+        result = scope.resolve(self.repo, "main", "feat", False, {})
+        self.assertEqual(len(result.files), 1)
+        item = result.files[0]
+        self.assertEqual(item.path, "renamed.txt")
+        self.assertEqual(item.old_path, "a.txt")
+        self.assertEqual(item.status, "R")
+
+    def test_parse_numstat_rename_empty_path_field(self):
+        raw = "0\t0\t\0a.txt\0r.txt\0" + "1\t2\tpath\0" + "-\t-\tbin.png\0"
+        result = scope._parse_numstat(raw)
+        self.assertEqual(
+            result,
+            {
+                "r.txt": (0, 0, "a.txt"),
+                "path": (1, 2, None),
+                "bin.png": (0, 0, None),
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

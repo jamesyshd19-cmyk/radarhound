@@ -1,0 +1,637 @@
+"""Command-template engines (B1b).
+
+Every real engine is a config command template: argv lists with
+``{placeholders}`` plus a few scalar settings. :class:`TemplateEngine`
+renders the template for one call, runs the process with ``cwd`` set to
+the snapshot workdir, and returns an :class:`EngineResult`.
+
+Placeholders:
+
+- ``{model}``, ``{effort}``: the call's model/effort (engine defaults
+  when the call passes ``None``).
+- ``{workdir}``: the snapshot path the process runs in.
+- ``{prompt}``: in a tools-on call, the fixed read-the-file sentence
+  naming ``{task_rel}``; in a tools-none call, the FULL task text.
+- ``{task_file}``: absolute path of the task file
+  (``<workdir>/.rh/<task_name>``); ``{task_rel}``: the same path
+  relative to the workdir in POSIX form.
+- ``{resource:NAME}``: path of a packaged file in
+  ``radarhound/resources/``.
+- ``{fresh_empty_dir}``: a new temp dir created per call.
+
+Rules (brief B1b section 1): a flag pair whose value placeholder
+renders empty (``"-m", "{model}"`` with model ``""``) is dropped as a
+pair; tools-none engines get the task inline (``{prompt}`` is the full
+text, and the ``{task_file}`` no-tools form is used where the engine
+has one); a tools-none task longer than ``inline_max_chars`` on an
+engine with no file form goes on stdin when the template sets
+``stdin_ok`` and fails with :class:`EngineError` before any process
+starts otherwise; on Windows the executable is resolved with
+``shutil.which`` (missing -> EngineError); per-call timeout kills the
+whole process tree and returns rc 124; output is stdout with ANSI
+escapes stripped and surrounding whitespace trimmed.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import EngineResult
+
+
+class EngineError(Exception):
+    """An engine call could not run (missing exe, bad template, timeout
+    setup failure, inline task too long)."""
+
+
+#: Fixed short prompt used for every tools-on call.
+PROMPT_TEMPLATE = (
+    "Read the file {task_rel} in this directory and follow it exactly. "
+    "Answer only in the format it asks for."
+)
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_RESOURCE_RE = re.compile(r"\{resource:([^}]+)\}")
+_PLACEHOLDER_ONLY_RE = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+def _opencode_argv():
+    return [
+        "opencode",
+        "run",
+        "--agent",
+        "rhread",
+        "--model",
+        "{model}",
+        "--variant",
+        "{effort}",
+        "--dir",
+        "{workdir}",
+        "--",
+        "{prompt}",
+    ]
+
+
+def _opencode_notools_argv():
+    return [
+        "opencode",
+        "run",
+        "--agent",
+        "rhread",
+        "--model",
+        "{model}",
+        "--variant",
+        "{effort}",
+        "--dir",
+        "{workdir}",
+        "-f",
+        "{task_file}",
+        "--",
+        "Follow the attached task file exactly. "
+        "Answer only in the format it asks for.",
+    ]
+
+
+def _claude_base(tools_value):
+    return [
+        "claude",
+        "-p",
+        "--model",
+        "{model}",
+        "--effort",
+        "{effort}",
+        "--tools",
+        tools_value,
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ]
+
+
+def _agy_argv():
+    return [
+        "agy",
+        "--model",
+        "{model}",
+        "--effort",
+        "{effort}",
+        "-p",
+        "{prompt}",
+    ]
+
+
+def _codex_argv():
+    return [
+        "codex",
+        "exec",
+        "-s",
+        "read-only",
+        "--skip-git-repo-check",
+        "-m",
+        "{model}",
+        "{prompt}",
+    ]
+
+
+_START_LOCKS = {}
+_START_LOCKS_LOCK = threading.Lock()
+_LAST_START = {}
+
+
+def _start_lock_for(name):
+    """Return the start-gap lock for one engine name."""
+    with _START_LOCKS_LOCK:
+        lock = _START_LOCKS.get(name)
+        if lock is None:
+            lock = threading.Lock()
+            _START_LOCKS[name] = lock
+        return lock
+
+#: Defaults shipped in code (overridable key-by-key in ``config.toml``).
+SHIPPED_ENGINES = {
+    "muse": {
+        "cmd_tools": _opencode_argv(),
+        "cmd_notools": _opencode_notools_argv(),
+        "model": "opencode-go/muse-spark-1.3-contributor",
+        "effort": "",
+        "tools": "readonly",
+        "env": {
+            "OPENCODE_CONFIG": "{resource:opencode-readonly.json}",
+            "XDG_CONFIG_HOME": "{fresh_empty_dir}",
+            "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        },
+        "stdin": None,
+        "stdin_ok": False,
+        "untested": False,
+        "experimental": True,
+        "start_gap_seconds": 20,
+    },
+    "opencode": {
+        "cmd_tools": _opencode_argv(),
+        "cmd_notools": _opencode_notools_argv(),
+        "model": "anthropic/claude-sonnet-5-5",
+        "effort": "high",
+        "tools": "readonly",
+        "env": {
+            "OPENCODE_CONFIG": "{resource:opencode-readonly.json}",
+            "XDG_CONFIG_HOME": "{fresh_empty_dir}",
+            "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        },
+        "stdin": None,
+        "stdin_ok": False,
+        "untested": False,
+        "experimental": True,
+        "start_gap_seconds": 0,
+    },
+    "claude": {
+        "cmd_tools": _claude_base("Read,Grep,Glob"),
+        "cmd_notools": _claude_base(""),
+        "model": "claude-sonnet-5-5",
+        "effort": "high",
+        "tools": "readonly",
+        "env": {},
+        "stdin": "{prompt}",
+        "stdin_ok": True,
+        "untested": False,
+        "experimental": False,
+        "start_gap_seconds": 0,
+        "output_json": True,
+    },
+    "claude-opus": {
+        "cmd_tools": _claude_base("Read,Grep,Glob"),
+        "cmd_notools": _claude_base(""),
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "tools": "readonly",
+        "env": {},
+        "stdin": "{prompt}",
+        "stdin_ok": True,
+        "untested": False,
+        "experimental": False,
+        "start_gap_seconds": 0,
+        "output_json": True,
+    },
+    "agy": {
+        "cmd_tools": _agy_argv(),
+        "cmd_notools": list(_agy_argv()),
+        "model": "gemini-3.8-flash-medium",
+        "effort": "medium",
+        "tools": "none",
+        "env": {},
+        "stdin": None,
+        "stdin_ok": False,
+        "untested": False,
+        "experimental": True,
+        "start_gap_seconds": 0,
+    },
+    "codex": {
+        "cmd_tools": _codex_argv(),
+        "cmd_notools": list(_codex_argv()),
+        "model": "",
+        "effort": "",
+        "tools": "none",
+        "env": {},
+        "stdin": None,
+        "stdin_ok": False,
+        "untested": False,
+        "experimental": True,
+        "start_gap_seconds": 0,
+    },
+    "gemini": {
+        "cmd_tools": ["gemini", "-p", "{prompt}"],
+        "cmd_notools": ["gemini", "-p", "{prompt}"],
+        "model": "",
+        "effort": "",
+        "tools": "none",
+        "env": {},
+        "stdin": None,
+        "stdin_ok": False,
+        "untested": True,
+        "experimental": True,
+        "start_gap_seconds": 0,
+    },
+    "qwen": {
+        "cmd_tools": ["qwen", "{prompt}"],
+        "cmd_notools": ["qwen", "{prompt}"],
+        "model": "",
+        "effort": "",
+        "tools": "none",
+        "env": {},
+        "stdin": None,
+        "stdin_ok": False,
+        "untested": True,
+        "experimental": True,
+        "start_gap_seconds": 0,
+    },
+    "kilo": {
+        "cmd_tools": ["kilo", "run", "{prompt}"],
+        "cmd_notools": ["kilo", "run", "{prompt}"],
+        "model": "",
+        "effort": "",
+        "tools": "none",
+        "env": {},
+        "stdin": None,
+        "stdin_ok": False,
+        "untested": True,
+        "experimental": True,
+        "start_gap_seconds": 0,
+    },
+}
+
+#: Extra ``--help`` argv per engine for the canary effort map.
+HELP_EXTRA = {
+    "muse": [["run", "--help"]],
+    "codex": [["exec", "--help"]],
+    "opencode": [["run", "--help"]],
+    "kilo": [["run", "--help"]],
+}
+
+
+def shipped_default(name):
+    """Return a deep copy of the shipped spec for ``name``."""
+    return copy.deepcopy(SHIPPED_ENGINES[name])
+
+
+def strip_ansi(text):
+    """Remove ANSI escape sequences from ``text``."""
+    return _ANSI_RE.sub("", text)
+
+
+def _split_output_json(text, rc):
+    """Split claude-style JSON stdout into ``(text, usage, rc)``.
+
+    Plain text, JSON arrays, and objects whose ``result`` is not a
+    string fall back to the raw stripped stdout with ``usage`` None.
+    An object with ``is_error: true`` forces rc 1 when rc was 0 (a
+    non-zero rc is never rewritten) and keeps any parsed usage.
+    ``usage`` maps ``input_tokens``, ``output_tokens``,
+    ``cache_read_input_tokens``, ``cache_creation_input_tokens`` and
+    top-level ``total_cost_usd`` (any may be absent); a ``usage`` value
+    that is not a dict gives None. Never raises.
+    """
+    try:
+        if rc == 124 or not text:
+            return text, None, rc
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return text, None, rc
+        if not isinstance(parsed, dict):
+            return text, None, rc
+        try:
+            is_error = parsed.get("is_error") is True
+        except Exception:
+            is_error = False
+        try:
+            result_value = parsed.get("result")
+        except Exception:
+            result_value = None
+        if isinstance(result_value, str):
+            out_text = result_value
+        else:
+            out_text = text
+            if not is_error:
+                return text, None, rc
+        try:
+            raw_usage = parsed.get("usage")
+        except Exception:
+            raw_usage = None
+        usage = None
+        if isinstance(raw_usage, dict):
+            usage = {}
+            try:
+                if "input_tokens" in raw_usage:
+                    usage["input"] = raw_usage["input_tokens"]
+                if "output_tokens" in raw_usage:
+                    usage["output"] = raw_usage["output_tokens"]
+                if "cache_read_input_tokens" in raw_usage:
+                    usage["cache_read"] = raw_usage[
+                        "cache_read_input_tokens"]
+                if "cache_creation_input_tokens" in raw_usage:
+                    usage["cache_write"] = raw_usage[
+                        "cache_creation_input_tokens"]
+            except Exception:
+                pass
+            try:
+                if "total_cost_usd" in parsed:
+                    usage["cost_usd"] = parsed["total_cost_usd"]
+            except Exception:
+                pass
+        if is_error and rc == 0:
+            rc = 1
+        return out_text, usage, rc
+    except Exception:
+        try:
+            return text, None, rc
+        except Exception:
+            return "", None, 0
+
+
+class TemplateEngine:
+    """One command-template engine."""
+
+    name = "template"
+
+    def __init__(self, name, spec, timeout_s=1500, inline_max_chars=30000):
+        self.name = name
+        self.spec = dict(spec)
+        self.timeout_s = timeout_s
+        self.inline_max_chars = inline_max_chars
+
+    # -- introspection for the canary -----------------------------------
+    @property
+    def has_tools_form(self):
+        """True when a tools-on (``cmd_tools``) form is defined."""
+        return bool(self.spec.get("cmd_tools"))
+
+    def help_commands(self):
+        """Argv lists whose ``--help`` output the canary records."""
+        tools = self.spec.get("cmd_tools") or []
+        plain = self.spec.get("cmd_notools") or []
+        exe = (tools[:1] or plain[:1] or [""])[0]
+        if not exe:
+            return []
+        commands = [[exe, "--help"]]
+        for extra in HELP_EXTRA.get(self.name, []):
+            commands.append([exe] + list(extra))
+        return commands
+
+    # -- command building (no process) ----------------------------------
+    def build_command(self, task, workdir, tools, model=None, effort=None,
+                      task_name=None):
+        """Render argv/stdin/env for one call. Returns
+        ``(argv, stdin_text_or_None, env_overrides)`` without starting a
+        process. Raises :class:`EngineError` for template problems
+        (missing form, inline task too long) before any process starts.
+        """
+        workdir = Path(workdir)
+        spec_model = self.spec.get("model", "")
+        spec_effort = self.spec.get("effort", "")
+        model = spec_model if model is None else model
+        effort = spec_effort if effort is None else effort
+        model = "" if model is None else str(model)
+        effort = "" if effort is None else str(effort)
+
+        spec_tools = self.spec.get("tools", "none")
+        none_mode = tools == "none" or spec_tools == "none"
+
+        if none_mode:
+            template = self.spec.get("cmd_notools")
+            form = "no-tools"
+        else:
+            template = self.spec.get("cmd_tools")
+            form = "tools-on"
+        if not template:
+            raise EngineError(
+                "radarhound: engine '%s' has no %s form"
+                % (self.name, form)
+            )
+
+        if task_name is None:
+            task_name = "task-%s.md" % uuid.uuid4().hex[:12]
+        task_dir = workdir / ".rh"
+        task_dir.mkdir(parents=True, exist_ok=True)
+        task_file = task_dir / task_name
+        task_file.write_text(task, encoding="utf-8")
+        task_rel = task_file.relative_to(workdir).as_posix()
+
+        if none_mode:
+            prompt = task
+        else:
+            prompt = PROMPT_TEMPLATE.replace("{task_rel}", task_rel)
+
+        uses_file = any("{task_file}" in part for part in template)
+        stdin_template = self.spec.get("stdin")
+
+        stdin_text = None
+        if none_mode and not uses_file and stdin_template is None:
+            if len(task) > self.inline_max_chars:
+                if self.spec.get("stdin_ok"):
+                    stdin_text = task
+                else:
+                    raise EngineError(
+                        "radarhound: task too long for %s inline "
+                        "(%d chars > %d)" % (
+                            self.name, len(task), self.inline_max_chars)
+                    )
+
+        fresh_dir = None
+
+        def fresh():
+            nonlocal fresh_dir
+            if fresh_dir is None:
+                fresh_dir = tempfile.mkdtemp(prefix="rh-env-")
+            return fresh_dir
+
+        resources = Path(__file__).resolve().parent.parent / "resources"
+
+        def render(text):
+            out = _RESOURCE_RE.sub(
+                lambda m: str(resources / m.group(1)), text)
+            out = out.replace("{model}", model)
+            out = out.replace("{effort}", effort)
+            out = out.replace("{workdir}", str(workdir))
+            out = out.replace("{prompt}", prompt)
+            out = out.replace("{task_file}", str(task_file))
+            out = out.replace("{task_rel}", task_rel)
+            if "{fresh_empty_dir}" in out:
+                out = out.replace("{fresh_empty_dir}", fresh())
+            return out
+
+        argv = []
+        for part in template:
+            rendered = render(part)
+            only = _PLACEHOLDER_ONLY_RE.match(part)
+            if only is not None and rendered == "":
+                # A flag pair whose value placeholder renders empty is
+                # dropped as a pair (e.g. "-m", "{model}" with model "").
+                if argv:
+                    argv.pop()
+                continue
+            argv.append(rendered)
+
+        if self.spec.get("output_json") and not any(
+            isinstance(part, str) and part.startswith("--output-format")
+            for part in argv
+        ):
+            argv.extend(["--output-format", "json"])
+
+        if stdin_template is not None:
+            stdin_text = render(stdin_template)
+
+        env = {}
+        for key, value in (self.spec.get("env") or {}).items():
+            env[str(key)] = render(str(value))
+
+        return argv, stdin_text, env
+
+    # -- running ---------------------------------------------------------
+    def run(self, task, workdir, tools, model=None, effort=None,
+            task_name=None):
+        """Run the engine on ``task`` in ``workdir``."""
+        workdir = Path(workdir)
+        argv, stdin_text, env_overrides = self.build_command(
+            task, workdir, tools, model=model, effort=effort,
+            task_name=task_name,
+        )
+        exe = argv[0] if argv else ""
+        resolved = shutil.which(exe) if exe else None
+        if resolved is None:
+            raise EngineError(
+                "radarhound: engine '%s' executable not found: %s"
+                % (self.name, exe)
+            )
+        argv = [resolved] + list(argv[1:])
+
+        env = dict(os.environ)
+        env.update(env_overrides)
+
+        stdin_data = None
+        stdin_pipe = None
+        if stdin_text is not None:
+            stdin_data = stdin_text.encode("utf-8")
+            stdin_pipe = subprocess.PIPE
+
+        try:
+            raw_gap = self.spec.get("start_gap_seconds", 0)
+        except Exception:
+            raw_gap = 0
+        if isinstance(raw_gap, bool):
+            gap = 0.0
+        else:
+            try:
+                gap = float(raw_gap or 0)
+            except (TypeError, ValueError):
+                gap = 0.0
+        if gap and gap > 0:
+            with _start_lock_for(self.name):
+                now = time.monotonic()
+                last = _LAST_START.get(self.name)
+                if last is not None:
+                    wait = (last + gap) - now
+                    if wait > 0:
+                        time.sleep(wait)
+                _LAST_START[self.name] = time.monotonic()
+
+        started = time.monotonic()
+        if os.name == "nt":
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(workdir),
+                stdin=stdin_pipe,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+            )
+        else:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(workdir),
+                stdin=stdin_pipe,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                env=env,
+            )
+        try:
+            try:
+                stdout, stderr = proc.communicate(
+                    input=stdin_data, timeout=self.timeout_s)
+                rc = proc.returncode
+            except subprocess.TimeoutExpired:
+                self._kill_tree(proc)
+                stdout, stderr = proc.communicate()
+                rc = 124
+        finally:
+            seconds = time.monotonic() - started
+        text = strip_ansi(stdout.decode("utf-8", errors="replace")).strip()
+        err_tail = stderr.decode("utf-8", errors="replace")[-2000:]
+        text, usage, rc = _split_output_json(text, rc)
+        return EngineResult(
+            text=text, seconds=seconds, rc=rc, stderr_tail=err_tail,
+            usage=usage)
+
+    @staticmethod
+    def _kill_tree(proc):
+        """Kill a timed-out process and its children."""
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                    capture_output=True,
+                )
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        # Fall back to killing just the process when the tree kill failed
+        # (or is unavailable); never raise out of cleanup.
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+__all__ = [
+    "EngineError",
+    "PROMPT_TEMPLATE",
+    "SHIPPED_ENGINES",
+    "HELP_EXTRA",
+    "TemplateEngine",
+    "shipped_default",
+    "strip_ansi",
+]

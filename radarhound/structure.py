@@ -1,0 +1,803 @@
+"""Predict the source-text tests a change will break (B24, no model call).
+
+Many tests read a production source file as TEXT and assert on it
+(``assertThat(host).contains("...")``). When a change edits that text,
+the test goes red at build time. This check is plain text, so it is
+exact and needs no model call.
+
+``stale_text_pins(root, scope, cfg)`` returns one finding dict per
+stale string pin: a ``.contains("<lit>")`` whose literal is in the
+base text but not in the head (watched) text, or a
+``.doesNotContain("<lit>")`` whose literal is absent at base but
+present at head.
+"""
+
+from __future__ import annotations
+
+import re
+
+#: Set to a note string when the candidate-file cap stops the scan,
+#: else None. Read by ``run_review`` after the call so the info dict
+#: can carry it. Reset on every call.
+last_cap_note = None
+
+#: ``.contains("...")`` / ``.doesNotContain("...")`` with a plain
+#: ``"..."`` literal (escaped chars allowed inside).
+_PIN_RE = re.compile(r"\.(contains|doesNotContain)\(\"((?:[^\"\\]|\\.)*)\"\)")
+
+_UNESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "$": "$",
+    "n": "\n",
+    "t": "\t",
+}
+
+
+def _basename(path):
+    """Return the file name of a repo-relative path."""
+    return str(path).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _unescape(raw):
+    """Unescape ``\\\"``, ``\\\\``, ``\\$``, ``\\n`` and ``\\t``."""
+    out = []
+    idx = 0
+    while idx < len(raw):
+        char = raw[idx]
+        if char == "\\" and idx + 1 < len(raw) and raw[idx + 1] in _UNESCAPES:
+            out.append(_UNESCAPES[raw[idx + 1]])
+            idx += 2
+            continue
+        out.append(char)
+        idx += 1
+    return "".join(out)
+
+
+def _has_unescaped_dollar(raw):
+    """True when ``raw`` holds a Kotlin ``$`` template (B24).
+
+    A ``$`` preceded by an escape (``\\$``) is a literal dollar; any
+    other ``$`` starts a template, and such literals are skipped.
+    """
+    idx = 0
+    while idx < len(raw):
+        char = raw[idx]
+        if char == "\\":
+            idx += 2
+            continue
+        if char == "$":
+            return True
+        idx += 1
+    return False
+
+
+def _show_text(root, sha, path):
+    """Return ``git show <sha>:<path>`` text, or ``""`` on failure."""
+    from . import gitutil
+
+    try:
+        return gitutil.run(["show", "%s:%s" % (sha, path)], cwd=root)
+    except Exception:
+        return ""
+
+
+def _collect_pins(test_text):
+    """Yield ``(line_number, method, literal, raw_line)`` per assertion.
+
+    Only assertions on one line with a plain ``"..."`` literal; lines
+    holding a raw ``\"\"\"`` string are skipped, as is any literal
+    with an unescaped ``$`` template. ``literal`` is unescaped.
+    """
+    pins = []
+    for number, line in enumerate(test_text.splitlines(), 1):
+        if '"""' in line:
+            continue
+        for match in _PIN_RE.finditer(line):
+            raw = match.group(2)
+            if _has_unescaped_dollar(raw):
+                continue
+            pins.append((number, match.group(1), _unescape(raw), line.strip()))
+    return pins
+
+
+#: Scope-chain step names, longest first so the regex prefers
+#: ``substringAfterLast`` over its ``substringAfter`` prefix.
+_SCOPE_OP_RE = re.compile(
+    r'\.\s*(substringAfterLast|substringBeforeLast|substringAfter|substringBefore)'
+    r'\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
+
+_VAL_RE = re.compile(r"^\s*val\s+([A-Za-z_]\w*)\s*=\s*(.*)$")
+
+_IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
+
+_LEAD_IDENT_RE = re.compile(r"^([A-Za-z_]\w*)\s*(.*)$", re.DOTALL)
+
+
+def _parse_ops_rest(suffix):
+    """Parse ``.func("lit")...`` into ``[(func, raw, delim)]`` or None.
+
+    Returns None when the remainder is not a clean chain of plain
+    literals (non-literal argument, disallowed call, ``$`` template,
+    or trailing tokens).
+    """
+    ops = []
+    remaining = suffix.strip()
+    if remaining == "":
+        return ops
+    while True:
+        remaining = remaining.lstrip()
+        if remaining == "":
+            break
+        if not remaining.startswith("."):
+            return None
+        match = _SCOPE_OP_RE.match(remaining)
+        if not match:
+            return None
+        raw = match.group(2)
+        if _has_unescaped_dollar(raw):
+            return None
+        ops.append((match.group(1), raw, _unescape(raw)))
+        remaining = remaining[match.end():]
+    return ops
+
+
+def _apply_scope_ops(text, ops):
+    """Apply Kotlin substringAfter/Before(-Last) steps to ``text``."""
+    cur = text
+    for func, _raw, delim in ops:
+        if func == "substringAfter":
+            idx = cur.find(delim)
+            cur = cur[idx + len(delim):] if idx != -1 else cur
+        elif func == "substringBefore":
+            idx = cur.find(delim)
+            cur = cur[:idx] if idx != -1 else cur
+        elif func == "substringAfterLast":
+            idx = cur.rfind(delim)
+            cur = cur[idx + len(delim):] if idx != -1 else cur
+        else:  # substringBeforeLast
+            idx = cur.rfind(delim)
+            cur = cur[:idx] if idx != -1 else cur
+    return cur
+
+
+def _collect_scope_defs(test_text):
+    """Split test ``val`` definitions into valid scopes and unknowns.
+
+    Returns ``(valid, unknown)`` where ``valid`` maps a name to
+    ``(root, ops, chain_text)`` with ``ops`` resolved through named
+    scopes, and ``unknown`` is the set of names whose chain cannot
+    be read (non-literal argument or disallowed call).
+    """
+    raw_defs = {}
+    pending_other = {}
+    for line in test_text.splitlines():
+        match = _VAL_RE.match(line)
+        if not match:
+            continue
+        name, rhs = match.group(1), match.group(2).strip()
+        if rhs.endswith(";"):
+            rhs = rhs[:-1].strip()
+        if '"""' in line:
+            lead = _LEAD_IDENT_RE.match(rhs)
+            if lead and lead.group(2).strip() != "":
+                suffix = rhs[len(lead.group(1)):].strip() if rhs.startswith(lead.group(1)) else lead.group(2).strip()
+                if suffix.startswith("."):
+                    raw_defs[name] = ("unknown",)
+                else:
+                    pending_other[name] = lead.group(1)
+            continue
+        lead = _LEAD_IDENT_RE.match(rhs)
+        if not lead:
+            continue
+        root, _rest = lead.group(1), lead.group(2)
+        suffix = rhs[len(root):].strip() if rhs.startswith(root) else lead.group(2).strip()
+        if suffix == "":
+            continue
+        if not suffix.startswith("."):
+            pending_other[name] = root
+            continue
+        ops = _parse_ops_rest(suffix)
+        if ops is None or len(ops) == 0:
+            raw_defs[name] = ("unknown",)
+            continue
+        raw_defs[name] = ("valid", root, ops, suffix, rhs)
+    valid = {}
+    unknown = {name for name, entry in raw_defs.items() if entry[0] == "unknown"}
+
+    def resolve(name, stack):
+        if name in valid:
+            return valid[name]
+        if name in unknown:
+            return None
+        entry = raw_defs.get(name)
+        if entry is None or entry[0] != "valid":
+            return None
+        _kind, root, ops, suffix, rhs = entry
+        if root in stack:
+            unknown.add(name)
+            return None
+        if root in unknown:
+            unknown.add(name)
+            return None
+        if root in raw_defs and raw_defs[root][0] == "valid":
+            parent = resolve(root, stack + [name])
+            if parent is None:
+                unknown.add(name)
+                return None
+            proot, pops, pchain = parent
+            resolved = (proot, list(pops) + list(ops), pchain + suffix)
+            valid[name] = resolved
+            return resolved
+        resolved = (root, list(ops), rhs)
+        valid[name] = resolved
+        return resolved
+
+    for name in list(raw_defs):
+        if raw_defs[name][0] == "valid":
+            resolve(name, [])
+    for name, root in pending_other.items():
+        if name in valid or name in unknown:
+            continue
+        if root in valid or root in unknown or root in pending_other:
+            seen = {name}
+            cur = root
+            while cur in pending_other and cur not in seen:
+                seen.add(cur)
+                cur = pending_other[cur]
+            if cur in valid or cur in unknown:
+                unknown.add(name)
+    for name in list(unknown):
+        valid.pop(name, None)
+    return valid, unknown
+
+
+def _extract_assert_subject(line, pin_start):
+    """Return the ``assertThat(...)`` subject before ``pin_start`` or None."""
+    idx = line.rfind("assertThat", 0, pin_start)
+    while idx != -1:
+        before_ok = idx == 0 or not (line[idx - 1].isalnum() or line[idx - 1] == "_")
+        if not before_ok:
+            idx = line.rfind("assertThat", 0, idx)
+            continue
+        pos = idx + len("assertThat")
+        while pos < len(line) and line[pos] in " \t":
+            pos += 1
+        if pos >= len(line) or line[pos] != "(":
+            idx = line.rfind("assertThat", 0, idx)
+            continue
+        depth = 1
+        kpos = pos + 1
+        in_str = False
+        esc = False
+        while kpos < len(line):
+            char = line[kpos]
+            if in_str:
+                if esc:
+                    esc = False
+                elif char == "\\":
+                    esc = True
+                elif char == '"':
+                    in_str = False
+                kpos += 1
+                continue
+            if char == '"':
+                in_str = True
+                kpos += 1
+                continue
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            kpos += 1
+        if depth != 0:
+            idx = line.rfind("assertThat", 0, idx)
+            continue
+        close_pos = kpos
+        if line[close_pos + 1:pin_start].strip() != "":
+            idx = line.rfind("assertThat", 0, idx)
+            continue
+        return line[pos + 1:close_pos]
+    return None
+
+
+def _resolve_subject(subject, valid, unknown):
+    """Classify an ``assertThat`` subject.
+
+    Returns ``("scoped", ops, chain)``, ``("whole",)`` (keep B24's
+    whole-text check), or ``("skip",)`` (unknown scope: no finding).
+    """
+    stripped = subject.strip()
+    if _IDENT_RE.match(stripped):
+        if stripped in unknown:
+            return ("skip",)
+        if stripped in valid:
+            _root, ops, chain = valid[stripped]
+            return ("scoped", ops, chain)
+        return ("whole",)
+    lead = _LEAD_IDENT_RE.match(stripped)
+    if not lead:
+        return ("whole",)
+    root = lead.group(1)
+    suffix = stripped[len(root):].strip() if stripped.startswith(root) else lead.group(2).strip()
+    if suffix == "" or not suffix.startswith("."):
+        return ("whole",)
+    ops = _parse_ops_rest(suffix)
+    if ops is None or len(ops) == 0:
+        return ("skip",)
+    if root in unknown:
+        return ("skip",)
+    if root in valid:
+        _proot, pops, pchain = valid[root]
+        return ("scoped", list(pops) + list(ops), pchain + suffix)
+    return ("scoped", list(ops), stripped)
+
+
+#: Source extensions that mark a string literal as a file read (B29).
+_SOURCE_EXTS = (".kt", ".java", ".kts", ".xml", ".py", ".php")
+
+#: Plain ``"..."`` literals (escaped chars allowed inside).
+_LITERAL_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def _collect_val_files(test_text):
+    """Map test ``val`` names to the source basename they read (B29).
+
+    For every ``val NAME = RHS`` line, when RHS holds a string
+    literal ending in a source extension, ``NAME`` maps to that
+    literal's basename (the last one when several). Plain aliases
+    (``val b = a``) and scoped chains
+    (``val s = a.substringAfter(...)``) follow their root name;
+    a cycle maps to nothing.
+    """
+    direct = {}
+    alias = {}
+    for line in test_text.splitlines():
+        match = _VAL_RE.match(line)
+        if not match:
+            continue
+        name, rhs = match.group(1), match.group(2).strip()
+        if rhs.endswith(";"):
+            rhs = rhs[:-1].strip()
+        lits = [
+            m.group(1) for m in _LITERAL_RE.finditer(rhs)
+            if m.group(1).endswith(_SOURCE_EXTS)]
+        if lits:
+            direct[name] = _basename(_unescape(lits[-1]))
+            continue
+        lead = _LEAD_IDENT_RE.match(rhs)
+        if not lead:
+            continue
+        root = lead.group(1)
+        if _IDENT_RE.match(rhs.strip()):
+            alias[name] = root
+            continue
+        suffix = (rhs[len(root):].strip() if rhs.startswith(root)
+                  else lead.group(2).strip())
+        if suffix.startswith(".") or suffix.startswith("("):
+            alias[name] = root
+    try:
+        valid, _unknown = _collect_scope_defs(test_text)
+    except Exception:
+        valid = {}
+
+    def resolve_root(cur, seen):
+        while cur not in direct:
+            if cur in seen:
+                return None
+            seen.add(cur)
+            if cur in valid:
+                cur = valid[cur][0]
+                continue
+            if cur in alias:
+                cur = alias[cur]
+                continue
+            return None
+        return cur
+
+    for name in list(alias):
+        if name in direct:
+            continue
+        target = resolve_root(alias[name], {name})
+        if target is not None:
+            direct[name] = direct[target]
+    for name, entry in list(valid.items()):
+        if name in direct:
+            continue
+        target = resolve_root(entry[0], {name})
+        if target is not None:
+            direct[name] = direct[target]
+    return direct
+
+
+def _subject_file(subject, val_files, valid_scopes):
+    """Return the basename the assert subject reads, or None (B29)."""
+    stripped = subject.strip()
+    if not stripped:
+        return None
+    if _IDENT_RE.match(stripped):
+        if stripped in val_files:
+            return val_files[stripped]
+        if stripped in valid_scopes:
+            return val_files.get(valid_scopes[stripped][0])
+        lits = [
+            m.group(1) for m in _LITERAL_RE.finditer(stripped)
+            if m.group(1).endswith(_SOURCE_EXTS)]
+        if lits:
+            return _basename(_unescape(lits[-1]))
+        return None
+    lead = _LEAD_IDENT_RE.match(stripped)
+    if not lead:
+        return None
+    root = lead.group(1)
+    rest = (stripped[len(root):].strip() if stripped.startswith(root)
+            else lead.group(2).strip())
+    if rest.startswith("."):
+        if root in val_files:
+            return val_files[root]
+        if root in valid_scopes:
+            return val_files.get(valid_scopes[root][0])
+        return None
+    lits = [
+        m.group(1) for m in _LITERAL_RE.finditer(stripped)
+        if m.group(1).endswith(_SOURCE_EXTS)]
+    if lits:
+        return _basename(_unescape(lits[-1]))
+    return None
+
+
+def _grep_candidate_paths(root, head_sha, basenames):
+    """Run one ``git grep`` for the watched basenames.
+
+    Returns the raw path list, ``[]`` on no match (exit 1), or None
+    when the caller should keep the per-file path.
+    """
+    from . import gitutil
+
+    args = ["grep", "-l", "-F"]
+    for name in basenames:
+        args += ["-e", name + '"']
+    args += [head_sha, "--"]
+    try:
+        out = gitutil.run(args, cwd=root)
+    except Exception as exc:
+        if getattr(exc, "returncode", None) == 1:
+            return []
+        return None
+    prefix = head_sha + ":"
+    paths = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(prefix):
+            path = line[len(prefix):].strip()
+        else:
+            path = line
+        if path:
+            paths.append(path)
+    return paths
+
+
+def stale_text_pins(root, scope, cfg):
+    """Return stale source-text pin findings (B24).
+
+    Changed non-test source files (not deleted) give the watched
+    basenames; candidate tests are head files matching ``test_globs``
+    whose head text names one of those basenames inside a string
+    literal. At most ``structure_pins_max_files`` candidates are
+    examined; over the cap the scan stops and ``last_cap_note`` is
+    set. Returns ``[]`` when ``structure_pins`` is off.
+    """
+    global last_cap_note
+    last_cap_note = None
+    try:
+        if not bool(getattr(cfg, "structure_pins", True)):
+            return []
+    except Exception:
+        return []
+    try:
+        max_files = int(getattr(cfg, "structure_pins_max_files", 300))
+    except (TypeError, ValueError):
+        max_files = 300
+    if max_files < 0:
+        max_files = 0
+    from . import gitutil
+    from . import router as router_mod
+
+    base_sha = scope.base_sha
+    head_sha = scope.head_sha
+    changed = []
+    for item in list(getattr(scope, "files", []) or []):
+        try:
+            status = getattr(item, "status", "M")
+        except Exception:
+            status = "M"
+        if status == "D":
+            continue
+        try:
+            path = item.path
+        except Exception:
+            continue
+        try:
+            if router_mod.is_test_file(path, cfg):
+                continue
+        except Exception:
+            continue
+        changed.append(item)
+    if not changed:
+        return []
+    basenames = []
+    for item in changed:
+        name = _basename(item.path)
+        if name and name not in basenames:
+            basenames.append(name)
+    grep_paths = _grep_candidate_paths(root, head_sha, basenames)
+    head_texts = {}
+    examined = []
+    capped = False
+    if grep_paths is None:
+        try:
+            listing = gitutil.run(
+                ["ls-tree", "-r", "--name-only", head_sha], cwd=root)
+        except Exception:
+            return []
+        candidates = []
+        for path in listing.splitlines():
+            path = path.strip()
+            if not path:
+                continue
+            try:
+                if not router_mod.is_test_file(path, cfg):
+                    continue
+            except Exception:
+                continue
+            candidates.append(path)
+        for path in candidates:
+            if len(examined) >= max_files:
+                capped = True
+                break
+            text = _show_text(root, head_sha, path)
+            head_texts[path] = text
+            if any((name + '"') in text for name in basenames):
+                examined.append(path)
+        if capped:
+            last_cap_note = (
+                "structure pins: stopped after %d of %d candidate test "
+                "files (structure_pins_max_files=%d)"
+                % (max_files, len(candidates), max_files))
+    else:
+        hits = []
+        for path in grep_paths:
+            try:
+                if not router_mod.is_test_file(path, cfg):
+                    continue
+            except Exception:
+                continue
+            hits.append(path)
+        for path in hits:
+            if len(examined) >= max_files:
+                capped = True
+                break
+            text = _show_text(root, head_sha, path)
+            head_texts[path] = text
+            examined.append(path)
+        if capped:
+            last_cap_note = (
+                "structure pins: stopped after %d of %d candidate test "
+                "files (structure_pins_max_files=%d)"
+                % (max_files, len(hits), max_files))
+    watched = {}
+    for item in changed:
+        watched[item.path] = _show_text(root, head_sha, item.path)
+    base = {}
+    for item in changed:
+        try:
+            status = getattr(item, "status", "M")
+        except Exception:
+            status = "M"
+        if status == "A":
+            base[item.path] = ""
+            continue
+        try:
+            old = getattr(item, "old_path", None) or item.path
+        except Exception:
+            old = item.path
+        base[item.path] = _show_text(root, base_sha, old)
+    findings = []
+    for path in examined:
+        text = head_texts[path]
+        named = [item for item in changed
+                 if (_basename(item.path) + '"') in text]
+        if not named:
+            continue
+        watched_text = "\n".join(watched[item.path] for item in named)
+        base_text = "\n".join(base[item.path] for item in named)
+        try:
+            valid_scopes, unknown_scopes = _collect_scope_defs(text)
+        except Exception:
+            valid_scopes, unknown_scopes = {}, set()
+        try:
+            val_files = _collect_val_files(text)
+        except Exception:
+            val_files = {}
+        lines = text.splitlines()
+        for number, line in enumerate(lines, 1):
+            if '"""' in line:
+                continue
+            for pin_match in _PIN_RE.finditer(line):
+                raw = pin_match.group(2)
+                if _has_unescaped_dollar(raw):
+                    continue
+                method = pin_match.group(1)
+                literal = _unescape(raw)
+                raw_line = line.strip()
+                subject = _extract_assert_subject(line, pin_match.start())
+                if subject is None:
+                    scope_kind = ("whole",)
+                else:
+                    try:
+                        scope_kind = _resolve_subject(
+                            subject, valid_scopes, unknown_scopes)
+                    except Exception:
+                        scope_kind = ("whole",)
+                if scope_kind[0] == "skip":
+                    continue
+                pin_named = named
+                pin_watched = watched_text
+                pin_base = base_text
+                if subject is not None:
+                    try:
+                        target = _subject_file(
+                            subject, val_files, valid_scopes)
+                    except Exception:
+                        target = None
+                    if target is not None:
+                        narrowed = [item for item in named
+                                    if _basename(item.path) == target]
+                        if not narrowed:
+                            continue
+                        pin_named = narrowed
+                        pin_watched = "\n".join(
+                            watched[item.path] for item in narrowed)
+                        pin_base = "\n".join(
+                            base[item.path] for item in narrowed)
+                if scope_kind[0] == "scoped":
+                    _ops, chain = scope_kind[1], scope_kind[2]
+                    scoped_base = _apply_scope_ops(pin_base, _ops)
+                    scoped_head = _apply_scope_ops(pin_watched, _ops)
+                    if method == "contains":
+                        if (literal not in scoped_base
+                                or literal in scoped_head):
+                            continue
+                        blamed = None
+                        for item in pin_named:
+                            try:
+                                s_base = _apply_scope_ops(
+                                    base[item.path], _ops)
+                                s_head = _apply_scope_ops(
+                                    watched[item.path], _ops)
+                            except Exception:
+                                continue
+                            if (literal in s_base
+                                    and literal not in s_head):
+                                blamed = item
+                                break
+                        if blamed is None:
+                            blamed = pin_named[0]
+                        verb = "contains"
+                        trigger = ("The change removed this text from %s"
+                                   % _basename(blamed.path))
+                    else:
+                        if (literal in scoped_base
+                                or literal not in scoped_head):
+                            continue
+                        blamed = None
+                        for item in pin_named:
+                            try:
+                                s_base = _apply_scope_ops(
+                                    base[item.path], _ops)
+                                s_head = _apply_scope_ops(
+                                    watched[item.path], _ops)
+                            except Exception:
+                                continue
+                            if (literal not in s_base
+                                    and literal in s_head):
+                                blamed = item
+                                break
+                        if blamed is None:
+                            blamed = pin_named[0]
+                        verb = "no"
+                        trigger = ("The change added this text to %s"
+                                   % _basename(blamed.path))
+                    short = literal[:80]
+                    base_body = (
+                        'The test asserts .%s("%s"), but %s (%s). '
+                        'Expected literal: "%s".'
+                        % (method, short,
+                           trigger[0].lower() + trigger[1:],
+                           blamed.path, literal))
+                    findings.append({
+                        "file": path,
+                        "line_start": number,
+                        "line_end": number,
+                        "severity": "Major",
+                        "kind": "test",
+                        "verdict": "CONFIRMED",
+                        "origin": "introduced",
+                        "stakes": "none",
+                        "visible": True,
+                        "likelihood": "common",
+                        "cost": "quick",
+                        "call": "fix now",
+                        "title": (
+                            'Source-text test will fail: %s:%d expects %s "%s" '
+                            "in %s (scoped)" % (path, number, verb, short,
+                                                 _basename(blamed.path))),
+                        "trigger": trigger,
+                        "evidence": [raw_line, blamed.path],
+                        "body": base_body + " Scope: %s." % chain[:120],
+                        "structure_pin": True,
+                    })
+                    continue
+                if method == "contains":
+                    if literal not in pin_base or literal in pin_watched:
+                        continue
+                    blamed = None
+                    for item in pin_named:
+                        if (literal in base[item.path]
+                                and literal not in watched[item.path]):
+                            blamed = item
+                            break
+                    if blamed is None:
+                        blamed = pin_named[0]
+                    verb = "contains"
+                    trigger = ("The change removed this text from %s"
+                               % _basename(blamed.path))
+                else:
+                    if literal in pin_base or literal not in pin_watched:
+                        continue
+                    blamed = None
+                    for item in pin_named:
+                        if (literal not in base[item.path]
+                                and literal in watched[item.path]):
+                            blamed = item
+                            break
+                    if blamed is None:
+                        blamed = pin_named[0]
+                    verb = "no"
+                    trigger = ("The change added this text to %s"
+                               % _basename(blamed.path))
+                short = literal[:80]
+                findings.append({
+                    "file": path,
+                    "line_start": number,
+                    "line_end": number,
+                    "severity": "Major",
+                    "kind": "test",
+                    "verdict": "CONFIRMED",
+                    "origin": "introduced",
+                    "stakes": "none",
+                    "visible": True,
+                    "likelihood": "common",
+                    "cost": "quick",
+                    "call": "fix now",
+                    "title": (
+                        'Source-text test will fail: %s:%d expects %s "%s" '
+                        "in %s" % (path, number, verb, short,
+                                   _basename(blamed.path))),
+                    "trigger": trigger,
+                    "evidence": [raw_line, blamed.path],
+                    "body": (
+                        'The test asserts .%s("%s"), but %s (%s). '
+                        'Expected literal: "%s".'
+                        % (method, short,
+                           trigger[0].lower() + trigger[1:],
+                           blamed.path, literal)),
+                    "structure_pin": True,
+                })
+    findings.sort(key=lambda finding: (
+        str(finding.get("file", "")), int(finding.get("line_start", 0))))
+    return findings

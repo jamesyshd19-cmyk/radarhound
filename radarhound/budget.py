@@ -1,0 +1,208 @@
+"""Budgets: stop scheduling new engine calls when over budget (B1b)."""
+
+from __future__ import annotations
+
+import time
+
+
+def _base_number(value):
+    """Return ``value`` as a number, or None when it is not one."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    return None
+
+
+def effective_max_calls(max_calls, calls_per_file, n_files, ceiling):
+    """Return the call budget scaled by the range size (B15).
+
+    ``min(max(max_calls, calls_per_file * n_files),
+    max(ceiling, max_calls))``; any bad input falls back to
+    ``max_calls``. ``calls_per_file = 0`` turns scaling off.
+    """
+    try:
+        base = int(max_calls)
+    except (TypeError, ValueError):
+        return max_calls
+    if isinstance(max_calls, bool):
+        return max_calls
+    per = _base_number(calls_per_file)
+    if per is None or per < 0:
+        return base
+    try:
+        count = int(n_files)
+    except (TypeError, ValueError):
+        return base
+    if isinstance(n_files, bool) or count < 0:
+        return base
+    cap = _base_number(ceiling)
+    if cap is None:
+        return base
+    if per == 0:
+        scaled = base
+    else:
+        scaled = max(base, per * count)
+    return min(scaled, max(cap, base))
+
+
+def effective_max_minutes(max_minutes, minutes_per_file, n_files, ceiling):
+    """Return the time budget scaled by the range size (B15).
+
+    Same formula as :func:`effective_max_calls`; any bad input
+    falls back to ``max_minutes``. ``minutes_per_file = 0`` off.
+    """
+    if isinstance(max_minutes, bool):
+        return max_minutes
+    try:
+        base = float(max_minutes)
+    except (TypeError, ValueError):
+        return max_minutes
+    per = _base_number(minutes_per_file)
+    if per is None or per < 0:
+        return base
+    try:
+        count = int(n_files)
+    except (TypeError, ValueError):
+        return base
+    if isinstance(n_files, bool) or count < 0:
+        return base
+    cap = _base_number(ceiling)
+    if cap is None:
+        return base
+    if per == 0:
+        scaled = base
+    else:
+        scaled = max(base, per * count)
+    result = min(scaled, max(cap, base))
+    if isinstance(result, float) and result.is_integer():
+        return int(result)
+    return result
+
+
+class Budget:
+    """Track ``max_calls_per_review`` and ``max_minutes``.
+
+    ``check()`` returns a reason string when no further call may be
+    scheduled, else None. ``note_call()`` records one completed call.
+    """
+
+    def __init__(self, max_calls, max_minutes, started=None,
+                 fail_streak_limit=0):
+        try:
+            self.max_calls = int(max_calls)
+        except (TypeError, ValueError):
+            self.max_calls = 40
+        try:
+            self.max_minutes = float(max_minutes)
+        except (TypeError, ValueError):
+            self.max_minutes = 30.0
+        try:
+            self.fail_streak_limit = int(fail_streak_limit)
+        except (TypeError, ValueError):
+            self.fail_streak_limit = 0
+        self.started = time.monotonic() if started is None else started
+        self.calls_made = 0
+        self.hit = None
+        self.fail_streak = 0
+
+    def note_hit(self, reason):
+        """Remember the first budget-stop reason."""
+        if self.hit is None and reason:
+            self.hit = reason
+
+    def _call_limit(self, reserve_pct=0):
+        """Return the call limit for a reserve percentage."""
+        try:
+            reserve = int(reserve_pct)
+        except (TypeError, ValueError):
+            reserve = 0
+        if reserve < 0:
+            reserve = 0
+        if reserve > 100:
+            reserve = 100
+        call_limit = self.max_calls
+        try:
+            call_limit = self.max_calls * (100 - reserve) // 100
+            if reserve > 0 and reserve < 100 and self.max_calls >= 1:
+                if call_limit < 1:
+                    call_limit = 1
+        except (TypeError, ValueError):
+            pass
+        return call_limit
+
+    def calls_left(self, reserve_pct=0):
+        """Return how many calls may still be scheduled (never below 0)."""
+        try:
+            limit = int(self._call_limit(reserve_pct))
+        except Exception:
+            limit = self.max_calls
+        try:
+            left = int(limit) - int(self.calls_made)
+        except Exception:
+            return 0
+        if left < 0:
+            return 0
+        return left
+
+    def note_outcome(self, rc, answer_chars):
+        """Record one finished call's outcome for the fail streak.
+
+        A call is failed when ``rc != 0`` or ``answer_chars == 0``;
+        bad inputs count as failed. A failed call adds 1 to
+        ``fail_streak``, any other call resets it to 0. Never raises.
+        """
+        try:
+            failed = False
+            try:
+                if int(rc) != 0:
+                    failed = True
+            except (TypeError, ValueError):
+                failed = True
+            try:
+                if int(answer_chars) == 0:
+                    failed = True
+            except (TypeError, ValueError):
+                failed = True
+            if failed:
+                self.fail_streak = self.fail_streak + 1
+            else:
+                self.fail_streak = 0
+        except Exception:
+            pass
+
+    def check(self, reserve_pct=0):
+        """Return a budget-hit reason, or None when calls may continue."""
+        try:
+            limit = int(self.fail_streak_limit)
+        except (TypeError, ValueError):
+            limit = 0
+        try:
+            streak = int(self.fail_streak)
+        except (TypeError, ValueError):
+            streak = 0
+        if limit > 0 and streak >= limit:
+            return "engine failing: %d calls in a row failed" % streak
+        try:
+            reserve = int(reserve_pct)
+        except (TypeError, ValueError):
+            reserve = 0
+        if reserve < 0:
+            reserve = 0
+        if reserve > 100:
+            reserve = 100
+        call_limit = self._call_limit(reserve)
+        if self.calls_made >= call_limit:
+            return "max_calls_per_review reached (%d)" % self.max_calls
+        elapsed_minutes = (time.monotonic() - self.started) / 60.0
+        try:
+            minute_limit = float(self.max_minutes) * (100 - reserve) / 100.0
+        except (TypeError, ValueError):
+            minute_limit = self.max_minutes
+        if elapsed_minutes >= minute_limit:
+            return "max_minutes reached (%s)" % self.max_minutes
+        return None
+
+    def note_call(self):
+        """Record one completed engine call."""
+        self.calls_made += 1

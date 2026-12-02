@@ -1,0 +1,213 @@
+# Radarhound
+
+A code reviewer that runs on your machine, investigates the repository
+instead of reading only the diff, and learns from your replies.
+
+It drives a coding-agent CLI you already have (Claude Code by default) in
+read-only mode against a throw-away snapshot of your commit. It has no server
+and no third-party Python dependencies.
+
+**Status: early.** It is used daily on its author's GitLab projects on Windows.
+The tests pass on Windows, Linux and macOS, but real reviews have only been
+run on Windows, and GitHub pull requests are not supported yet. See
+[ROADMAP.md](ROADMAP.md); help is welcome.
+
+## How it works
+
+1. **Scope.** `rh review` resolves what changed (the whole merge request, or
+   only what is new since the last review) and a router decides how deep to
+   go. Docs-only changes can be skipped; high-risk files always get a deep
+   review.
+2. **Hunt.** The model lists risky changed lines as checkable claims, then
+   probes each claim with read, grep and glob tools on a snapshot of the head
+   commit. Every finding must cite `file:line` evidence.
+3. **Verify.** A separate pass tries to refute each finding and drops the ones
+   it cannot prove. Duplicates are grouped into one finding per root cause.
+4. **Report.** `reviews/<id>.md` and `.json`, with a severity, a proposed call
+   (`fix now`, `lean`, `backlog`) and a fix cost on every finding.
+5. **Learn.** `rh feedback <fingerprint> accept|decline` records your call.
+   Feedback is distilled into short project lessons that later hunts read, and
+   a declined finding is not raised again.
+
+Some checks need no model at all, for example predicting which source-text
+tests a change will break.
+
+## Does it find things?
+
+These are the author's own records on private projects, side by side with a
+paid AI code review service that ran on the same commit ranges. The full
+tables are in [docs/TRIAL.md](docs/TRIAL.md).
+
+| | Radarhound | Paid reviewer |
+|---|---|---|
+| Confirmed defects found, 8 scored rounds (69 in total) | **53 (77%)** | 33 (48%) |
+| Rounds with the larger share, of those 8 | **8** | 0 |
+| Critical or Major defects that only the other one found | **4 missed** | 13 missed (1 Critical, 12 Major) |
+| A later scored round (12 in-scope defects) | **11** | 0 |
+
+It is not a clean sweep. On five later merge requests the paid reviewer caught
+a real defect that Radarhound missed, one of them a Major on a money path.
+Scored against an answer key made only of the paid reviewer's past findings,
+Radarhound raises 43% of them; the paid reviewer itself, run 4 times on one
+diff with 6 known defects, found 5, 2, 1.5 and 2.
+
+Volume so far: 182 reviews on four private repositories. On one day of human
+triage, 35 of 48 findings were real (73%).
+
+## Requirements
+
+- Python 3.12 or newer
+- git
+- One engine CLI, signed in. The default is `claude` (Claude Code), which
+  `rh` runs with `Read`, `Grep` and `Glob` only.
+- Optional: `glab`, for GitLab merge requests
+
+## Install
+
+```text
+uv tool install git+https://github.com/radarhound/radarhound
+```
+
+or `pipx install git+https://github.com/radarhound/radarhound`. From a clone, `uv tool install .`
+or `pip install .` inside a virtual environment works too. This
+gives you the `rh` command (`radarhound` is the same command).
+
+## Quick start
+
+In any git repository:
+
+```text
+rh init             # creates .radarhound/ with a commented config.toml
+rh canary           # checks each default engine: finds a symbol, cannot write, cannot run a shell
+rh init --refresh   # profiles the repo, now that an engine has passed its canary
+rh review           # reviews your branch against the target branch
+```
+
+`rh review` refuses an engine that has no passing canary. Before the first
+review, set `target_branch` in `.radarhound/config.toml` if your base branch
+is not `main`. The review is written to `.radarhound/reviews/`.
+
+[docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one change through a full
+cycle: review, verdicts, fix, re-review and the lesson learned from it.
+
+Useful variations:
+
+```text
+rh review --dry-run            # print the decision and the chunks, write nothing
+rh review --scope latest       # only what changed since the last review
+rh review --mode scout         # material findings only (default: hound, everything real)
+rh review --mr 123             # review GitLab merge request 123
+rh follow --source origin --branch my-branch   # review every new push
+rh feedback <fingerprint> decline --reason "by design"
+rh page                        # an HTML page of every option and the recent runs
+rh stats                       # reviews, findings, time and money
+```
+
+`rh <command> --help` lists every flag.
+
+## Use from Claude Code
+
+Install the slash commands into the project, once:
+
+```text
+rh slash install --dir .claude/commands
+```
+
+Use the project's own `.claude/commands`. Each command file names one
+repository, so a shared folder such as `~/.claude/commands` can serve only one
+project.
+
+Then, in a Claude Code session:
+
+1. `/rh-review` runs the review in the background, reads the report and lists
+   every finding with its proposed call.
+2. Tell Claude which findings to fix and which to decline, in plain words. It
+   records each verdict with `rh feedback <fingerprint> accept|decline|fixed`;
+   the report ends with a ready-made command for every finding.
+3. `/rh-review --scope latest` reviews only the fix.
+
+The other commands are `/rh-status`, `/rh-config`, `/rh-mode`, `/rh-hunt`,
+`/rh-pre`, `/rh-depth`, `/rh-scope` and `/rh-page`. `rh init` and `rh canary`
+have no slash command; run them in a terminal.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `rh init` | Create `.radarhound/` (config, memory, findings, state, reviews) |
+| `rh canary [engine...]` | Check that an engine can read and cannot write or run a shell |
+| `rh review` | Review the current change scope |
+| `rh follow` | Follow a branch and review every new push |
+| `rh feedback` | Accept or decline a finding, or record a miss |
+| `rh learn` | Distill feedback into lessons; import past review history |
+| `rh lessons` | List, show, add or retire lessons |
+| `rh eval <key.json>` | Score reviews against an answer key |
+| `rh stats` | Report reviews, findings, time and money |
+| `rh config` | Show, get or set a config value |
+| `rh slash install --dir <dir>` | Install `/rh-*` slash commands for Claude Code |
+| `rh page` | Write a page showing every option and the recent runs |
+
+Exit codes: 0 reviewed, 1 incomplete or failed calls, 2 refused or git error, 3 an engine has no passing canary or another review is already running.
+
+## Configuration
+
+Everything is in `.radarhound/config.toml`, written by `rh init` with a
+comment on every key. The ones you will touch first:
+
+| Key | Meaning |
+|---|---|
+| `target_branch` | Base branch for the merge-base |
+| `hunt_engines`, `verify_engine` | Which engine runs each pass |
+| `high_risk` | Globs that always get a deep review |
+| `max_calls_per_review`, `max_minutes` | Budgets for one review |
+| `backlog_files` | Markdown backlogs; a finding that matches a row is listed as tracked |
+| `gitlab_project` | GitLab project path for `--mr` |
+| `review_bot_users` | Usernames of review bots on GitLab; `rh learn --from-gitlab` learns from their findings and your replies |
+| `rules_yaml_file` | A YAML file of per-path review instructions to load into every review |
+
+## Engines
+
+An engine is a command template in config (`[engines.<name>]`), so a new CLI
+can be added without code. Shipped templates:
+
+| Engine | State |
+|---|---|
+| `claude`, `claude-opus` | Default. Read-only tools |
+| `opencode`, `muse` | Experimental. Read-only tools |
+| `agy`, `codex` | Experimental. Tools off |
+| `gemini`, `qwen`, `kilo` | Templates only, never run |
+
+Every engine call is logged to `.radarhound/calls.jsonl` with its duration
+and, when the engine reports it, token usage and cost. The review report
+totals these on a `Tokens:` line.
+
+## Safety
+
+- Engines run in a detached git worktree of the head commit, removed after the
+  review. They never run in your working tree.
+- The canary checks that an engine cannot write files or run shell commands
+  before `rh` will use it.
+- `--post` prints the API calls it would make and posts nothing.
+
+## Tests
+
+```text
+python -m unittest discover -s tests
+```
+
+The tests use a fake engine and temporary git repositories. They need git and
+no model, and take a few minutes.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [ROADMAP.md](ROADMAP.md).
+
+## Policies
+
+- [Privacy](docs/PRIVACY.md): what leaves your machine, and what is stored
+- [Security](docs/SECURITY.md): how to report a vulnerability
+- [Code of conduct](docs/CODE_OF_CONDUCT.md)
+
+## License
+
+[MIT](LICENSE)

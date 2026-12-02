@@ -1,0 +1,768 @@
+"""GitLab learning: ``rh learn --from-gitlab <mr>`` (B2).
+
+Reads ``projects/<p>/merge_requests/<mr>`` (for ``source_branch``)
+and ``.../discussions`` through :class:`GlabClient` (``glab api`` with
+retries; tests inject a fake client with canned JSON). Pagination:
+``per_page=100&page=N`` until a page has fewer than 100 items.
+
+Review-bot findings are discussions whose first note has
+``type == "DiffNote"`` and an author username in ``review_bot_users``.
+Radarhound's own notes (posted by B3's ``--post``) carry the marker
+``<!-- radarhound fp=<16 hex> -->``. Misses come from one matcher
+call on ``verify_engine`` with tools off. Idempotent via
+``memory/learned_mrs.json``. Then distill (when ``distill_every`` is
+reached).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+SEVERITIES = ("Critical", "Major", "Minor")
+ALL_SEVERITIES = ("Critical", "Major", "Minor", "Trivial", "Nitpick")
+SEVERITY_RE = re.compile(r"Critical|Major|Minor|Trivial|Nitpick")
+TITLE_RE = re.compile(
+    "^\\*\\*([^*\\n]{8,220})\\*\\*[ \\t]*$", re.MULTILINE)
+MARKER_RE = re.compile(r"<!--\s*radarhound\s+fp=([0-9a-f]{16})\s*-->")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+LEARNED_FILE = "memory/learned_mrs.json"
+MATCH_TASK_NAME = "match.md"
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class GlabError(Exception):
+    """A ``glab api`` call failed."""
+
+
+class GlabClient:
+    """Run ``glab api <path>`` (list of args) and parse the JSON.
+
+    Six tries with ``2 s x try`` backoff.
+    """
+
+    def api(self, path):
+        """GET ``path``; return the parsed JSON."""
+        args = ["glab", "api"] + (
+            list(path) if isinstance(path, (list, tuple)) else [path]
+        )
+        last_error = None
+        for attempt in range(1, 7):
+            try:
+                completed = subprocess.run(
+                    args,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+            except FileNotFoundError as exc:
+                raise GlabError("glab executable not found: %s" % exc)
+            if completed.returncode == 0:
+                try:
+                    return json.loads(completed.stdout or "null")
+                except ValueError as exc:
+                    last_error = "bad JSON: %s" % exc
+                break
+            last_error = (completed.stderr or "").strip() or (
+                "exit %d" % completed.returncode
+            )
+            if attempt < 6:
+                time.sleep(2 * attempt)
+        raise GlabError("glab api failed: %s" % last_error)
+
+
+def encode_project(project):
+    """URL-encode a GitLab project path (``/`` -> ``%2F``)."""
+    return str(project).replace("/", "%2F")
+
+
+def _project_or_exit(cfg):
+    project = getattr(cfg, "gitlab_project", "") or ""
+    if not project:
+        print(
+            "radarhound: set gitlab_project in "
+            ".radarhound/config.toml",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return project
+
+
+def fetch_mr(client, project, mr_number):
+    """Fetch ``projects/<p>/merge_requests/<mr>`` (diff_refs fetch).
+
+    Project path is URL-encoded (``/`` -> ``%2F``). Returns the MR
+    dict (``{}`` when the API returns a non-dict).
+    """
+    encoded = encode_project(project)
+    data = client.api(
+        "projects/%s/merge_requests/%d" % (encoded, mr_number))
+    return data if isinstance(data, dict) else {}
+
+
+def _paged(client, base, max_pages=50):
+    """GET ``base`` with ``per_page=100&page=N`` until a short page."""
+    items = []
+    page = 1
+    while True:
+        if page > max_pages:
+            raise GlabError(
+                "pagination exceeded %d pages for %s" % (max_pages, base)
+            )
+        sep = "&" if "?" in base else "?"
+        path = "%s%sper_page=100&page=%d" % (base, sep, page)
+        data = client.api(path)
+        if isinstance(data, dict):
+            return data
+        if not isinstance(data, list):
+            return items
+        items.extend(data)
+        if len(data) < 100:
+            break
+        page += 1
+    return items
+
+
+def decline_regex():
+    """Compile the shipped DECLINE regex (case-insensitive)."""
+    from . import botimport as botimport_mod
+
+    return botimport_mod.decline_pattern()
+
+
+def parse_bot_note(body, position, decline_re=None):
+    """Parse a review-bot first-note body into a finding dict.
+
+    Returns ``None`` when no severity/title can be read. ``body`` is
+    the text after the title line up to the first ``<details>`` (first
+    1500 chars); ``replies`` are filled in by the caller.
+    """
+    text = body or ""
+    sev_match = SEVERITY_RE.search(text[:400])
+    severity = sev_match.group(0) if sev_match else None
+    title_match = TITLE_RE.search(text)
+    title = title_match.group(1).strip() if title_match else None
+    if severity is None or title is None:
+        return None
+    after = text[title_match.end():]
+    after = after.split("<details>")[0].strip()[:1500]
+    position = position or {}
+    return {
+        "severity": severity,
+        "title": title,
+        "body": after,
+        "file": position.get("new_path"),
+        "line": position.get("new_line"),
+        "replies": [],
+    }
+
+
+def _is_changed_line_note(note):
+    body = note.get("body") or ""
+    return body.lower().startswith("changed this line")
+
+
+def discussion_replies(discussion, first_id):
+    """Later notes by other authors (changed-line system notes kept)."""
+    first_author = None
+    notes = discussion.get("notes") or []
+    for note in notes:
+        if note.get("id") == first_id:
+            author = note.get("author") or {}
+            first_author = author.get("username")
+            break
+    replies = []
+    for note in notes:
+        if note.get("id") == first_id:
+            continue
+        author = (note.get("author") or {}).get("username")
+        if author == first_author:
+            continue
+        if note.get("system"):
+            if _is_changed_line_note(note):
+                replies.append(note)
+            continue
+        replies.append(note)
+    return replies
+
+
+def _has_decline(replies, decline_re):
+    for note in replies:
+        if decline_re.search(note.get("body") or ""):
+            return note
+    return None
+
+
+def _branch_matches(branch, source_branch, remotes):
+    if not branch or not source_branch:
+        return False
+    if branch == source_branch:
+        return True
+    for remote in remotes or []:
+        if branch == "%s/%s" % (remote, source_branch):
+            return True
+    return False
+
+
+def _is_detached(branch, head_sha=None):
+    if not branch:
+        return True
+    if head_sha and branch == head_sha:
+        return True
+    return bool(SHA_RE.match(str(branch)))
+
+
+def _remotes(root):
+    from . import gitutil
+
+    try:
+        out = gitutil.run(["remote"], cwd=str(root))
+    except Exception:
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def rh_reviews_for_branch(root, source_branch):
+    """Review payloads whose ``branch`` matches the MR source branch."""
+    reviews_dir = Path(root) / ".radarhound" / "reviews"
+    if not reviews_dir.is_dir():
+        return []
+    remotes = _remotes(root)
+    matched = []
+    for path in sorted(reviews_dir.glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        branch = payload.get("branch") or ""
+        if _is_detached(branch, payload.get("head_sha")):
+            continue
+        if _branch_matches(branch, source_branch, remotes):
+            matched.append(payload)
+    return matched
+
+
+def build_matcher_task(bot_findings, rh_findings):
+    """Build the matcher task text (tools off, one call)."""
+    lines = ["## Review bot findings", ""]
+    for index, finding in enumerate(bot_findings):
+        lines.append(json.dumps({
+            "index": index,
+            "sev": finding.get("severity"),
+            "file": finding.get("file"),
+            "line": finding.get("line"),
+            "title": finding.get("title"),
+        }))
+    lines.append("")
+    lines.append("## Radarhound findings")
+    lines.append("")
+    for index, finding in enumerate(rh_findings):
+        lines.append(json.dumps({
+            "index": index,
+            "sev": finding.get("severity"),
+            "file": finding.get("file"),
+            "line": "%s-%s" % (
+                finding.get("line_start"), finding.get("line_end")),
+            "title": finding.get("title"),
+            "body": finding.get("body"),
+        }))
+    lines.append("")
+    lines.append(
+        "For each review bot finding give the index of the Radarhound "
+        "finding that reports the same defect, or null: one JSON line "
+        '{"cr":i,"rh":j|null}.'
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def parse_matches(text, bot_count, rh_count):
+    """Parse matcher output into ``{bot_index: rh_index | None}``."""
+    mapping = {}
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("```"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or "cr" not in obj or "rh" not in obj:
+            continue
+        try:
+            cr = int(obj["cr"])
+        except (TypeError, ValueError):
+            continue
+        if cr < 0 or cr >= bot_count or cr in mapping:
+            continue
+        rh = obj["rh"]
+        if rh is None:
+            mapping[cr] = None
+            continue
+        try:
+            rh_index = int(rh)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= rh_index < rh_count:
+            mapping[cr] = rh_index
+    return mapping
+
+
+def _memory_base(root, memory_dir=None):
+    """Return the memory directory for ``root`` (global ``--memory-dir``)."""
+    if memory_dir is None:
+        return Path(root) / ".radarhound" / "memory"
+    candidate = Path(memory_dir)
+    if candidate.is_absolute():
+        return candidate
+    return Path(root) / candidate
+
+
+def learned_path(root, memory_dir=None):
+    """Return the ``learned_mrs.json`` path for a repo ``root``."""
+    return _memory_base(root, memory_dir) / "learned_mrs.json"
+
+
+def load_learned(root, memory_dir=None):
+    """Load ``learned_mrs.json`` (``{}`` when missing)."""
+    path = learned_path(root, memory_dir)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_learned(root, learned, memory_dir=None):
+    """Rewrite ``learned_mrs.json`` atomically."""
+    import os
+
+    path = learned_path(root, memory_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(learned, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _bump_lesson_accepted(root, lesson_ids, memory_dir=None):
+    from . import lessons as lessons_mod
+
+    if not lesson_ids:
+        return
+    lessons = lessons_mod.load_lessons(root, memory_dir)
+    for lesson_id in lesson_ids:
+        lesson = lessons_mod.get_lesson(lessons, lesson_id)
+        if lesson is None:
+            continue
+        try:
+            lesson["accepted"] = int(lesson.get("accepted", 0)) + 1
+        except (TypeError, ValueError):
+            lesson["accepted"] = 1
+    lessons_mod.check_retirement(lessons)
+    lessons_mod.save_and_regenerate(root, lessons, memory_dir)
+
+
+def _record_bot_paired(root, fp, key, memory_dir=None):
+    """Append a ``bot_paired`` history event to finding ``fp`` (B3 stats)."""
+    from . import findings as findings_mod
+
+    try:
+        store_path = Path(root) / ".radarhound" / "findings.jsonl"
+        store = findings_mod.load_store(store_path)
+        record = store.get(fp)
+        if record is None:
+            return
+        history = record.get("history")
+        if not isinstance(history, list):
+            history = []
+            record["history"] = history
+        history.append({"review": key, "event": "bot_paired"})
+        findings_mod.save_store(store_path, store)
+    except Exception:
+        pass
+
+
+def learn_from_gitlab(root, mr, cfg=None, client=None, memory_dir=None):
+    """Learn from one GitLab MR; returns a summary dict.
+
+    ``client`` is a ``GlabClient`` (tests inject a fake with canned
+    JSON). Idempotent via ``memory/learned_mrs.json``.
+    """
+    from . import config as config_mod
+    from . import feedback as feedback_mod
+
+    root = Path(root)
+    if cfg is None:
+        cfg = config_mod.load(root)
+    project = _project_or_exit(cfg)
+    try:
+        mr_number = int(mr)
+    except (TypeError, ValueError):
+        print("radarhound: bad MR number: %r" % (mr,), file=sys.stderr)
+        raise SystemExit(2)
+    if client is None:
+        client = GlabClient()
+    encoded = encode_project(project)
+    mr_data = client.api(
+        "projects/%s/merge_requests/%d" % (encoded, mr_number))
+    if not isinstance(mr_data, dict):
+        mr_data = {}
+    source_branch = mr_data.get("source_branch") or ""
+    discussions = _paged(
+        client,
+        "projects/%s/merge_requests/%d/discussions" % (encoded, mr_number),
+    )
+    if not isinstance(discussions, list):
+        discussions = []
+    decline_re = decline_regex()
+    repo_label = getattr(cfg, "repo_label", "app") or "app"
+    mr_diff_refs = mr_data.get("diff_refs") if isinstance(mr_data.get("diff_refs"), dict) else {}
+    mr_head_sha = (
+        mr_data.get("head_sha") or mr_data.get("sha") or mr_diff_refs.get("head_sha") or ""
+    )
+    if not isinstance(mr_head_sha, str):
+        mr_head_sha = str(mr_head_sha)
+    key = "%s!%d" % (project, mr_number)
+    learned = load_learned(root, memory_dir)
+    seen = set(learned.get(key, []))
+    newly_seen = set()
+    summary = {
+        "mr": mr_number, "miss": 0, "bot_accepted": 0, "bot_declined": 0,
+        "accepted": 0, "declined": 0,
+    }
+
+    bot_items = []
+    for discussion in discussions:
+        if not isinstance(discussion, dict):
+            continue
+        notes = discussion.get("notes") or []
+        if not notes:
+            continue
+        first = notes[0]
+        if not isinstance(first, dict):
+            continue
+        first_id = first.get("id")
+        author = (first.get("author") or {}).get("username")
+        users = getattr(cfg, "review_bot_users", []) or []
+        body = first.get("body") or ""
+        marker_index = None
+        marker = None
+        for pos, note in enumerate(notes):
+            if not isinstance(note, dict):
+                continue
+            found = MARKER_RE.search(note.get("body") or "")
+            if found is not None:
+                marker_index = pos
+                marker = found
+                break
+        if marker is not None:
+            fp = marker.group(1)
+            marker_note = notes[marker_index]
+            marker_author = (
+                (marker_note.get("author") or {}).get("username"))
+            for note in notes[marker_index + 1:]:
+                if not isinstance(note, dict):
+                    continue
+                note_id = note.get("id")
+                if note_id in seen or note_id is None:
+                    continue
+                note_author = (note.get("author") or {}).get("username")
+                if note_author == marker_author and not note.get("system"):
+                    continue
+                note_body = note.get("body") or ""
+                if note.get("system") and not _is_changed_line_note(note):
+                    continue
+                if decline_re.search(note_body):
+                    try:
+                        feedback_mod.apply_verdict(
+                            root, fp, "decline", note_body[:300],
+                            "%s!%d#n%s" % (repo_label, mr_number, note_id),
+                            memory_dir=memory_dir,
+                        )
+                    except KeyError:
+                        continue
+                    summary["declined"] += 1
+                    newly_seen.add(note_id)
+                elif "fixed" in note_body.lower() or (
+                        note.get("system")
+                        and _is_changed_line_note(note)):
+                    try:
+                        feedback_mod.apply_verdict(
+                            root, fp, "accept", note_body[:300],
+                            "%s!%d#n%s" % (repo_label, mr_number, note_id),
+                            memory_dir=memory_dir,
+                        )
+                    except KeyError:
+                        continue
+                    summary["accepted"] += 1
+                    newly_seen.add(note_id)
+            continue
+        if first.get("type") != "DiffNote" or author not in users:
+            continue
+        parsed = parse_bot_note(
+            body, first.get("position") or {}, decline_re)
+        if parsed is None:
+            continue
+        parsed["note_id"] = first_id
+        replies = discussion_replies(discussion, first_id)
+        parsed["decline_note"] = _has_decline(replies, decline_re)
+        parsed["replies"] = replies
+        bot_items.append(parsed)
+
+    material = [
+        item for item in bot_items if item.get("severity") in SEVERITIES
+    ]
+    fresh = [
+        item for item in material if item.get("note_id") not in seen
+    ]
+    reviews = rh_reviews_for_branch(root, source_branch) if source_branch else []
+    rh_findings = []
+    for payload in reviews:
+        for finding in payload.get("findings") or []:
+            if isinstance(finding, dict):
+                rh_findings.append(finding)
+    matcher_failed = 0
+    matcher_error = ""
+    if fresh and reviews:
+        from . import canary as canary_mod
+        from . import engines as engines_mod
+
+        verify_name = (
+            getattr(cfg, "verify_engine", "claude") or "claude")
+        entries = canary_mod.read_canary(root)
+        engine = engines_mod.get_engine(verify_name, cfg)
+        canary_mod.require_engine(entries, verify_name, "matcher", False,
+                                  cfg=cfg, engine=engine)
+        task = build_matcher_task(fresh, rh_findings)
+        workdir = tempfile.mkdtemp(prefix="rh-learn-")
+        try:
+            try:
+                result = engine.run(
+                    task, workdir, "none", None, None, MATCH_TASK_NAME)
+            except Exception as exc:
+                from .engines import EngineResult
+
+                result = EngineResult(
+                    text="", seconds=0.0, rc=1,
+                    stderr_tail=str(exc)[-2000:])
+            from . import calllog
+
+            calllog.record(
+                root / ".radarhound" / "calls.jsonl",
+                engine=getattr(engine, "name", "engine"),
+                model=None,
+                effort=None,
+                tools="none",
+                seconds=getattr(result, "seconds", 0.0),
+                rc=getattr(result, "rc", 0),
+                task_chars=len(task),
+                answer_chars=len(getattr(result, "text", "") or ""),
+                review_id="learn",
+                pass_name="match",
+                usage=getattr(result, "usage", None),
+            )
+            text = getattr(result, "text", "") or ""
+            if getattr(result, "rc", 0) == 0:
+                mapping = parse_matches(text, len(fresh), len(rh_findings))
+            else:
+                mapping = {}
+                matcher_failed = 1
+                matcher_error = str(
+                    getattr(result, "stderr_tail", "") or "")[:200]
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+    else:
+        mapping = {}
+        if fresh and not reviews:
+            print(
+                "radarhound: no Radarhound review for branch "
+                "%r; review bot findings teach but are not misses"
+                % source_branch
+            )
+    for index, item in enumerate(fresh):
+        source = "%s!%d#n%s" % (repo_label, mr_number, item.get("note_id"))
+        paired = mapping.get(index)
+        if paired is not None and 0 <= paired < len(rh_findings):
+            rh = rh_findings[paired]
+            fp = rh.get("fp")
+            if item.get("decline_note") is not None:
+                if fp:
+                    try:
+                        feedback_mod.apply_verdict(
+                            root, fp, "decline",
+                            (item["decline_note"].get("body") or "")[:300],
+                            source,
+                            memory_dir=memory_dir,
+                        )
+                    except KeyError:
+                        pass
+                    else:
+                        summary["declined"] += 1
+                        _record_bot_paired(root, fp, key, memory_dir)
+            else:
+                if fp:
+                    try:
+                        feedback_mod.mark_finding(root, fp, "accepted")
+                    except KeyError:
+                        pass
+                    else:
+                        summary["accepted"] += 1
+                        _record_bot_paired(root, fp, key, memory_dir)
+                        _bump_lesson_accepted(
+                            root, feedback_mod_load_lessons(root, fp),
+                            memory_dir)
+            newly_seen.add(item.get("note_id"))
+            continue
+        if item.get("decline_note") is not None:
+            feedback_mod.record_imported(root, {
+                "ts": _now(),
+                "kind": "bot_declined",
+                "fp": None,
+                "file": item.get("file"),
+                "title": item.get("title"),
+                "body": item.get("body") or "",
+                "severity": item.get("severity"),
+                "reason": (item["decline_note"].get("body") or "")[:300],
+                "source": source,
+                "lessons": [],
+                "distilled": False,
+            }, memory_dir=memory_dir)
+            summary["bot_declined"] += 1
+            newly_seen.add(item.get("note_id"))
+        else:
+            from . import doctype as doctype_mod
+
+            prose_reason = ""
+            if mr_head_sha and item.get("file"):
+                try:
+                    prose_info = doctype_mod.doc_prose_info(
+                        root, mr_head_sha, item.get("file"), cfg)
+                except Exception:
+                    prose_info = None
+                if prose_info is not None and prose_info[0]:
+                    prose_reason = "doc classified prose (score %d)" % (
+                        prose_info[1],)
+            if prose_reason:
+                feedback_mod.record_imported(root, {
+                    "ts": _now(),
+                    "kind": "miss",
+                    "fp": None,
+                    "file": item.get("file"),
+                    "title": item.get("title"),
+                    "body": item.get("body") or "",
+                    "severity": item.get("severity"),
+                    "reason": prose_reason,
+                    "source": source,
+                    "lessons": [],
+                    "distilled": False,
+                }, memory_dir=memory_dir)
+                summary["miss"] += 1
+                newly_seen.add(item.get("note_id"))
+                continue
+            if not reviews:
+                feedback_mod.record_imported(root, {
+                    "ts": _now(),
+                    "kind": "bot_accepted",
+                    "fp": None,
+                    "file": item.get("file"),
+                    "title": item.get("title"),
+                    "body": item.get("body") or "",
+                    "severity": item.get("severity"),
+                    "reason": "",
+                    "source": source,
+                    "lessons": [],
+                    "distilled": False,
+                }, memory_dir=memory_dir)
+                summary["bot_accepted"] += 1
+            else:
+                feedback_mod.record_imported(root, {
+                    "ts": _now(),
+                    "kind": "miss",
+                    "fp": None,
+                    "file": item.get("file"),
+                    "title": item.get("title"),
+                    "body": item.get("body") or "",
+                    "severity": item.get("severity"),
+                    "reason": "",
+                    "source": source,
+                    "lessons": [],
+                    "distilled": False,
+                }, memory_dir=memory_dir)
+                summary["miss"] += 1
+            newly_seen.add(item.get("note_id"))
+    if newly_seen:
+        learned[key] = sorted(
+            set(learned.get(key, [])) | set(newly_seen), key=str)
+        save_learned(root, learned, memory_dir)
+    distill_summary = feedback_mod.maybe_distill(root, cfg, memory_dir)
+    distill_failed = 0
+    if isinstance(distill_summary, dict):
+        try:
+            distill_failed = int(distill_summary.get("failed", 0))
+        except (TypeError, ValueError):
+            distill_failed = 0
+    summary["matcher_failed"] = matcher_failed
+    summary["matcher_error"] = matcher_error
+    summary["distill_failed"] = distill_failed
+    summary["distill"] = distill_summary
+    if matcher_failed or distill_failed:
+        print(
+            "learned from !%d: %d miss, %d bot_accepted, %d bot_declined, "
+            "%d accepted, %d declined; matcher failed: %d; distill "
+            "failed batches: %d"
+            % (mr_number, summary["miss"], summary["bot_accepted"],
+               summary["bot_declined"], summary["accepted"],
+               summary["declined"], matcher_failed, distill_failed)
+        )
+    else:
+        print(
+            "learned from !%d: %d miss, %d bot_accepted, %d bot_declined, "
+            "%d accepted, %d declined"
+            % (mr_number, summary["miss"], summary["bot_accepted"],
+               summary["bot_declined"], summary["accepted"],
+               summary["declined"])
+        )
+    return summary
+
+
+def feedback_mod_load_lessons(root, fp):
+    """Lesson ids of finding ``fp`` (helper for agreement credit)."""
+    from . import findings as findings_mod
+
+    store = findings_mod.load_store(
+        Path(root) / ".radarhound" / "findings.jsonl")
+    record = store.get(fp) or {}
+    return sorted(set(record.get("lessons") or []))
+
+
+__all__ = [
+    "GlabClient",
+    "GlabError",
+    "build_matcher_task",
+    "decline_regex",
+    "discussion_replies",
+    "encode_project",
+    "fetch_mr",
+    "learn_from_gitlab",
+    "learned_path",
+    "load_learned",
+    "parse_bot_note",
+    "parse_matches",
+    "rh_reviews_for_branch",
+    "save_learned",
+]

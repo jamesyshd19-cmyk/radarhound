@@ -1,0 +1,444 @@
+"""B10: every finding carries a proposed call.
+
+Covers two items: (severity counts likelihood + origin) and
+(suggested call + fix cost): the verify verdict gains six fields,
+pre-change texts are staged under ``.rh-base/``, the call and the
+rarity cap are computed in code, pre-existing findings get their own
+report section, and the store keeps the new fields.
+"""
+
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from radarhound import budget as budget_mod
+from radarhound import config as config_mod
+from radarhound import findings as findings_mod
+from radarhound.chunking import Chunk
+from radarhound.engines.fake import FakeEngine
+from radarhound.passes import group as group_mod
+from radarhound.passes import verify as verify_mod
+from radarhound.router import Decision
+from radarhound.scope import ChangedFile, Scope
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _finding(**overrides):
+    base = {
+        "severity": "Major",
+        "category": "concurrency",
+        "file": "a.py",
+        "line_start": 3,
+        "line_end": 4,
+        "title": "Some defect",
+        "body": "Something is wrong.",
+        "trigger": "Run it twice.",
+        "evidence": ["a.py:3"],
+        "chunk": 1,
+    }
+    base.update(overrides)
+    return base
+
+
+def _verdict_line(index, verdict="CONFIRMED", **fields):
+    obj = {"index": index, "verdict": verdict, "why": "yes",
+           "evidence": ["a.py:3"]}
+    obj.update(fields)
+    return json.dumps(obj)
+
+
+def _payload(findings, grouping=None):
+    from radarhound import output as output_mod
+
+    scope = Scope(
+        base_sha="b" * 40, head_sha="h" * 40, range_from="b" * 40,
+        files=[ChangedFile(path="src/a.py", added=10, deleted=2,
+                            status="M"),
+               ChangedFile(path="src/b.py", added=1, deleted=0,
+                            status="A")],
+    )
+    decision = Decision(review=True, depth="deep", reason="r")
+    chunks = [Chunk(files=["src/a.py", "src/b.py"], diff_lines=12)]
+    return output_mod.build_payload(
+        "r1", scope, decision, chunks, findings, [], [], [], [],
+        None, {"hunt": "fake", "verify": "fake"}, 2.5,
+        grouping=grouping,
+    ), output_mod, chunks, scope
+
+
+class VerifyFieldsTest(unittest.TestCase):
+    def test_parses_all_six_fields(self):
+        text = _verdict_line(
+            0, origin="introduced", stakes="money", visible=True,
+            likelihood="common", cost="quick", why_call="Money is at stake.")
+        verdicts = verify_mod.parse_verdicts(text, 1)
+        self.assertEqual(verdicts[0]["verdict"], "CONFIRMED")
+        self.assertEqual(verdicts[0]["origin"], "introduced")
+        self.assertEqual(verdicts[0]["stakes"], "money")
+        self.assertIs(verdicts[0]["visible"], True)
+        self.assertEqual(verdicts[0]["likelihood"], "common")
+        self.assertEqual(verdicts[0]["cost"], "quick")
+        self.assertEqual(verdicts[0]["why_call"], "Money is at stake.")
+
+    def test_missing_fields_still_apply_verdict_with_nones(self):
+        verdicts = verify_mod.parse_verdicts(_verdict_line(0), 1)
+        self.assertEqual(verdicts[0]["verdict"], "CONFIRMED")
+        for field in ("origin", "stakes", "visible", "likelihood",
+                      "cost", "why_call"):
+            self.assertIsNone(verdicts[0][field], field)
+
+    def test_unknown_values_become_none(self):
+        text = _verdict_line(
+            0, origin="alien", stakes="gold", visible="maybe",
+            likelihood="sometimes", cost="mega", why_call="  ")
+        verdicts = verify_mod.parse_verdicts(text, 1)
+        self.assertEqual(verdicts[0]["verdict"], "CONFIRMED")
+        for field in ("origin", "stakes", "visible", "likelihood",
+                      "cost", "why_call"):
+            self.assertIsNone(verdicts[0][field], field)
+
+    def test_kept_findings_carry_fields_and_refuted_needs_none(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rh-test-b10-carry-")).resolve()
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        cfg = config_mod.default_config()
+
+        def respond(task, workdir, tools, model, effort):
+            return "\n".join([
+                _verdict_line(
+                    0, origin="worsened", stakes="stock", visible=False,
+                    likelihood="occasional", cost="heavy",
+                    why_call="Silent stock loss."),
+                json.dumps({"index": 1, "verdict": "REFUTED",
+                            "why": "not real", "evidence": []}),
+            ])
+
+        engine = FakeEngine(responses=respond)
+        kept, refuted, _records = verify_mod.run_verify(
+            [_finding(title="Kept one"), _finding(title="Gone")],
+            "light", engine, "fake", cfg, tmp,
+            budget_mod.Budget(40, 30), tmp / "calls.jsonl", "r1",
+        )
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["origin"], "worsened")
+        self.assertEqual(kept[0]["stakes"], "stock")
+        self.assertIs(kept[0]["visible"], False)
+        self.assertEqual(kept[0]["likelihood"], "occasional")
+        self.assertEqual(kept[0]["cost"], "heavy")
+        self.assertEqual(kept[0]["why_call"], "Silent stock loss.")
+        self.assertEqual(len(refuted), 1)
+
+    def test_task_paragraph_names_base_or_unavailable(self):
+        task = verify_mod.build_task([_finding()], None, base_available=True)
+        self.assertIn(".rh-base/", task)
+        self.assertIn("NEW_FILES.txt", task)
+        missing = verify_mod.build_task([_finding()], None,
+                                        base_available=False)
+        self.assertIn("unavailable", missing)
+
+
+class ProposeCallTest(unittest.TestCase):
+    def _call(self, **fields):
+        finding = {"origin": None, "stakes": None, "visible": None,
+                   "likelihood": None}
+        finding.update(fields)
+        return findings_mod.propose_call(finding)
+
+    def test_pre_existing_is_separate_task(self):
+        self.assertEqual(
+            self._call(origin="pre-existing", stakes="money",
+                       visible=True, likelihood="common"),
+            "separate task")
+
+    def test_introduced_money_is_fix_now(self):
+        self.assertEqual(
+            self._call(origin="introduced", stakes="money",
+                       visible=True, likelihood="common"),
+            "fix now")
+
+    def test_introduced_rare_visible_no_stakes_is_lean(self):
+        self.assertEqual(
+            self._call(origin="introduced", stakes="none",
+                       visible=True, likelihood="rare"),
+            "lean")
+
+    def test_silent_rare_is_fix_now(self):
+        self.assertEqual(
+            self._call(origin="introduced", stakes="none",
+                       visible=False, likelihood="rare"),
+            "fix now")
+
+    def test_all_none_is_fix_now(self):
+        self.assertEqual(findings_mod.propose_call({}), "fix now")
+        self.assertEqual(self._call(), "fix now")
+
+
+class CappedSeverityTest(unittest.TestCase):
+    def test_rare_no_stakes_visible_major_caps_to_minor(self):
+        finding = {"severity": "Major", "likelihood": "rare",
+                   "stakes": "none", "visible": True}
+        self.assertEqual(findings_mod.capped_severity(finding), "Minor")
+
+    def test_money_rare_major_stays_major(self):
+        finding = {"severity": "Major", "likelihood": "rare",
+                   "stakes": "money", "visible": True}
+        self.assertEqual(findings_mod.capped_severity(finding), "Major")
+
+    def test_annotate_sets_call_raw_and_capped(self):
+        findings = [
+            {"severity": "Major", "origin": "introduced",
+             "stakes": "none", "visible": True, "likelihood": "rare",
+             "cost": "quick"},
+            {"severity": "Major", "origin": "introduced",
+             "stakes": "money", "visible": True, "likelihood": "rare",
+             "cost": "quick"},
+        ]
+        findings_mod.annotate_calls(findings)
+        self.assertEqual(findings[0]["severity_raw"], "Major")
+        self.assertEqual(findings[0]["severity"], "Minor")
+        self.assertEqual(findings[0]["call"], "lean")
+        self.assertEqual(findings[1]["severity_raw"], "Major")
+        self.assertEqual(findings[1]["severity"], "Major")
+        self.assertEqual(findings[1]["call"], "fix now")
+
+
+class BaseFilesTest(unittest.TestCase):
+    def _make_repo(self):
+        repo = Path(tempfile.mkdtemp(prefix="rh-test-b10-base-")).resolve()
+        self.addCleanup(shutil.rmtree, str(repo), True)
+        _git(repo, "init", "-b", "main")
+        _git(repo, "config", "user.name", "RH Test")
+        _git(repo, "config", "user.email", "rh-test@example.com")
+        (repo / "a.py").write_text("base text\n", encoding="utf-8")
+        _git(repo, "add", "a.py")
+        _git(repo, "commit", "-m", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD").strip()
+        (repo / "a.py").write_text("head text\n", encoding="utf-8")
+        (repo / "b.py").write_text("brand new\n", encoding="utf-8")
+        _git(repo, "add", "a.py", "b.py")
+        _git(repo, "commit", "-m", "head")
+        return repo, base_sha
+
+    def test_changed_file_staged_and_added_file_listed(self):
+        repo, base_sha = self._make_repo()
+        cfg = config_mod.default_config()
+        finding = _finding(file="a.py", evidence=["a.py:1", "b.py:1"])
+
+        def respond(task, workdir, tools, model, effort):
+            self.assertIn(".rh-base/", task)
+            return _verdict_line(
+                0, origin="introduced", stakes="none", visible=True,
+                likelihood="common", cost="quick", why_call="New bug.")
+
+        engine = FakeEngine(responses=respond)
+        kept, _refuted, _records = verify_mod.run_verify(
+            [finding], "light", engine, "fake", cfg, str(repo),
+            budget_mod.Budget(40, 30), str(repo / "calls.jsonl"), "r1",
+            base_sha=base_sha,
+        )
+        self.assertEqual(kept[0]["origin"], "introduced")
+        self.assertEqual(
+            (repo / ".rh-base" / "a.py").read_text(encoding="utf-8"),
+            "base text\n")
+        new_files = (repo / ".rh-base" / "NEW_FILES.txt").read_text(
+            encoding="utf-8")
+        self.assertIn("b.py", new_files)
+
+    def test_absolute_and_parent_paths_skipped(self):
+        repo, base_sha = self._make_repo()
+        cfg = config_mod.default_config()
+        finding = _finding(file="a.py",
+                           evidence=["../evil.py", "/abs.py:1", "a.py:1"])
+        engine = FakeEngine(responses=_verdict_line(0))
+        verify_mod.run_verify(
+            [finding], "light", engine, "fake", cfg, str(repo),
+            budget_mod.Budget(40, 30), str(repo / "calls.jsonl"), "r1",
+            base_sha=base_sha,
+        )
+        self.assertFalse((repo / ".rh-base" / "evil.py").exists())
+        self.assertFalse((repo / ".rh-base" / "abs.py").exists())
+
+    def test_no_base_sha_writes_nothing_and_says_unavailable(self):
+        repo, _base_sha = self._make_repo()
+        cfg = config_mod.default_config()
+        seen = {}
+
+        def respond(task, workdir, tools, model, effort):
+            seen["task"] = task
+            return _verdict_line(0)
+
+        engine = FakeEngine(responses=respond)
+        verify_mod.run_verify(
+            [_finding()], "light", engine, "fake", cfg, str(repo),
+            budget_mod.Budget(40, 30), str(repo / "calls.jsonl"), "r1",
+            base_sha=None,
+        )
+        self.assertFalse((repo / ".rh-base").exists())
+        self.assertIn("unavailable", seen["task"])
+
+
+def _code_finding(title, severity, origin, **overrides):
+    finding = {
+        "severity": severity, "category": "c", "file": "src/a.py",
+        "line_start": 1, "line_end": 1, "title": title,
+        "body": "body", "trigger": "t", "evidence": ["src/a.py:1"],
+        "verdict": "CONFIRMED", "origin": origin, "stakes": "none",
+        "visible": True, "likelihood": "common", "cost": "quick",
+        "why_call": "Why %s." % title,
+    }
+    finding.update(overrides)
+    return finding
+
+
+class GroupingB10Test(unittest.TestCase):
+    def _group(self, findings, groups):
+        cfg = config_mod.default_config()
+        tmp = Path(tempfile.mkdtemp(prefix="rh-test-b10-group-")).resolve()
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        fake = FakeEngine(responses=json.dumps({"groups": groups}))
+        out, info, _records = group_mod.group_findings(
+            findings, fake, "fake", cfg, str(tmp), budget_mod.Budget(40, 30),
+            str(tmp / "calls.jsonl"), "r1")
+        self.assertTrue(info["ran"])
+        return out
+
+    def test_mixed_group_head_stays_and_marks_preexisting_member(self):
+        findings = [
+            _code_finding("Head defect", "Major", "pre-existing",
+                          file="src/a.py", line_start=1,
+                          evidence=["src/a.py:1"]),
+            _code_finding("New defect", "Minor", "introduced",
+                          file="src/a.py", line_start=2,
+                          evidence=["src/a.py:2"]),
+            _code_finding("Old defect", "Minor", "pre-existing",
+                          file="src/a.py", line_start=3,
+                          evidence=["src/a.py:3"]),
+        ]
+        self._group(findings, [[1, 2, 3]])
+        findings_mod.annotate_calls(findings)
+        payload, output_mod, chunks, scope = _payload(findings, None)
+        text = output_mod.render_markdown(payload, chunks, scope)
+        major_section = text.split("## Major", 1)[1].split("## Minor", 1)[0]
+        self.assertIn("Head defect", major_section)
+        self.assertIn(
+            "Also: Minor src/a.py:3 Old defect (pre-existing)", text)
+        self.assertNotIn(
+            "Also: Minor src/a.py:2 New defect (pre-existing)", text)
+        pre_section = text.split(
+            "## Pre-existing (not from this change)", 1)[1].split(
+            "## Tests and docs", 1)[0]
+        self.assertIn("(none)", pre_section)
+
+    def test_all_preexisting_group_moves(self):
+        findings = [
+            _code_finding("Old head", "Major", "pre-existing"),
+            _code_finding("Old tail", "Minor", "pre-existing",
+                          line_start=2, evidence=["src/a.py:2"]),
+        ]
+        self._group(findings, [[1, 2]])
+        findings_mod.annotate_calls(findings)
+        payload, output_mod, chunks, scope = _payload(findings, None)
+        text = output_mod.render_markdown(payload, chunks, scope)
+        major_section = text.split("## Major", 1)[1].split("## Minor", 1)[0]
+        self.assertNotIn("Old head", major_section)
+        pre_section = text.split(
+            "## Pre-existing (not from this change)", 1)[1].split(
+            "## Tests and docs", 1)[0]
+        self.assertIn("Old head", pre_section)
+
+    def test_capped_member_lowers_group_severity(self):
+        findings = [
+            _code_finding("Rare no-stakes bug", "Major", "introduced",
+                          likelihood="rare"),
+            _code_finding("Small bug", "Minor", "introduced",
+                          line_start=2, evidence=["src/a.py:2"]),
+        ]
+        findings_mod.annotate_calls(findings)
+        self.assertEqual(findings[0]["severity"], "Minor")
+        self._group(findings, [[1, 2]])
+        self.assertEqual(findings[0]["group_severity"], "Minor")
+
+
+class RenderB10Test(unittest.TestCase):
+    def test_preexisting_call_proposed_and_capped_note(self):
+        old = _code_finding("Old major", "Major", "pre-existing")
+        new = _code_finding("New major", "Major", "introduced",
+                            file="src/b.py",
+                            line_start=2, evidence=["src/b.py:2"],
+                            stakes="money", why_call="Money at stake.")
+        capped = {"severity": "Minor", "severity_raw": "Major",
+                  "category": "c", "file": "src/a.py",
+                  "line_start": 4, "line_end": 4,
+                  "title": "Flaky dialog bug", "body": "rare body",
+                  "trigger": "t", "evidence": ["src/a.py:4"],
+                  "verdict": "CONFIRMED", "origin": "introduced",
+                  "stakes": "none", "visible": True,
+                  "likelihood": "rare", "cost": "quick",
+                  "why_call": "Rare but real.", "call": "lean"}
+        for finding in (old, new):
+            findings_mod.annotate_calls([finding])
+        payload, output_mod, chunks, scope = _payload([old, new, capped])
+        text = output_mod.render_markdown(payload, chunks, scope)
+        major_section = text.split("## Major", 1)[1].split("## Minor", 1)[0]
+        self.assertNotIn("Old major", major_section)
+        pre_section = text.split(
+            "## Pre-existing (not from this change)", 1)[1].split(
+            "## Tests and docs", 1)[0]
+        self.assertIn("Old major", pre_section)
+        self.assertIn("Call: separate task", pre_section)
+        self.assertIn("Call: fix now", text)
+        self.assertIn("Why: Money at stake.", text)
+        self.assertIn("Proposed: 1 fix now, 1 lean, 1 separate task", text)
+        self.assertIn("(was Major: rare, no stakes, visible)", text)
+
+
+class StoreB10Test(unittest.TestCase):
+    def test_apply_review_stores_new_fields(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rh-test-b10-store-")).resolve()
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        store_path = tmp / "findings.jsonl"
+        snap = tmp / "snap"
+        snap.mkdir()
+        (snap / "a.py").write_text("line one\nline two\nline three\n",
+                                   encoding="utf-8")
+        finding = _finding(title="Stored defect")
+        for key, value in (("origin", "introduced"), ("stakes", "money"),
+                           ("visible", True), ("likelihood", "common"),
+                           ("cost", "quick"), ("why_call", "Money."),
+                           ("call", "fix now"),
+                           ("severity_raw", "Major")):
+            finding[key] = value
+        folded = findings_mod.apply_review(
+            str(store_path), "r1", [finding], ["a.py"], str(snap))
+        self.assertEqual(len(folded["findings"]), 1)
+        stored = findings_mod.load_store(str(store_path))
+        record = next(iter(stored.values()))
+        for key in ("origin", "stakes", "visible", "likelihood", "cost",
+                    "why_call", "call", "severity_raw"):
+            self.assertEqual(record[key], finding[key], key)
+        # A later review refreshes the fields (latest verdict wins).
+        finding["origin"] = "worsened"
+        finding["call"] = "fix now"
+        findings_mod.apply_review(
+            str(store_path), "r2", [finding], ["a.py"], str(snap))
+        refreshed = findings_mod.load_store(str(store_path))
+        record = next(iter(refreshed.values()))
+        self.assertEqual(record["origin"], "worsened")
+
+
+if __name__ == "__main__":
+    unittest.main()

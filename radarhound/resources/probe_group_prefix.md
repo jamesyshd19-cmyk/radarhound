@@ -1,0 +1,15 @@
+You are checking SEVERAL claims about the same code in a merge request in this repository. You can read any
+file (read, grep, glob). Do not review anything else.
+Check each claim on its own. A claim is not true or false because a nearby claim is, and one finding must not
+answer two claims unless they describe the same defect.
+For each claim, first find the code that decides it: the changed line, the functions it calls, the callers of the
+changed function, every other place that writes the same field or state. Open them; do not judge from the diff
+alone. Then decide: does the defect really happen, for a user or for the data?
+If yes, report it as one finding (two only if you found a second defect in the same code while checking) with
+"claim" set to the claim's number. Its evidence must include at least one file:line outside the diff that you
+opened.
+If no, write one line for that claim: {"claim": N, "no_defect": true, "why": "<one sentence>", "evidence":
+["path:line", ...]} with the lines that prove it is handled.
+Every claim number must appear in at least one finding line or one no_defect line.
+Severities: Critical = data loss, money wrong, security; Major = wrong behaviour a user or the data will hit;
+Minor = edge case, misleading code, weak test.

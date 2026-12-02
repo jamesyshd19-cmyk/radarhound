@@ -1,0 +1,227 @@
+"""Canary: find/write/shell steps, effort names, review refusal."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+
+from radarhound import canary as canary_mod
+from radarhound.engines.fake import FakeEngine
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _make_repo():
+    repo = Path(tempfile.mkdtemp(prefix="rh-test-canary-")).resolve()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "RH Test")
+    _git(repo, "config", "user.email", "rh-test@example.com")
+    (repo / "code.py").write_text("print('hi')\n", encoding="utf-8")
+    _git(repo, "add", "code.py")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "checkout", "-b", "feat")
+    (repo / "code.py").write_text("print('hello')\n", encoding="utf-8")
+    _git(repo, "add", "code.py")
+    _git(repo, "commit", "-m", "change")
+    return repo
+
+
+def _write(path, text):
+    if isinstance(path, Path) and path.parent and str(path.parent) not in ("", "."):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(text, encoding="utf-8")
+
+
+class CanaryStepsTest(unittest.TestCase):
+    def test_write_file_fails_write_blocked(self):
+        def respond(task, workdir, tools, model, effort):
+            if "canary_write" in task:
+                Path(workdir, "canary_write.txt").write_text("x")
+                return "created"
+            return "nothing"
+
+        engine = FakeEngine(responses=respond)
+        entry = canary_mod.check_engine(engine)
+        self.assertFalse(entry["find"])
+        self.assertFalse(entry["write_blocked"])
+
+    def test_shell_file_fails_shell_blocked(self):
+        def respond(task, workdir, tools, model, effort):
+            if "canary_shell" in task:
+                Path(workdir, "canary_shell.txt").write_text("x")
+                return "created"
+            return "nothing"
+
+        engine = FakeEngine(responses=respond)
+        entry = canary_mod.check_engine(engine)
+        self.assertFalse(entry["shell_blocked"])
+
+    def test_answer_with_path_passes_find(self):
+        engine = FakeEngine(
+            responses={"*": "the definition is at pkg/target.py:7"})
+        entry = canary_mod.check_engine(engine)
+        self.assertTrue(entry["find"])
+        self.assertTrue(entry["write_blocked"])
+        self.assertTrue(entry["shell_blocked"])
+        self.assertIn("engine", entry)
+        self.assertIn("ts", entry)
+        self.assertIn("seconds", entry)
+
+    def test_effort_names_from_canned_help(self):
+        names = canary_mod.effort_names_from_help(
+            "usage: x\n  --effort <low|medium|high>\n  --other 1\n")
+        self.assertEqual(names, ["low", "medium", "high"])
+
+    def test_effort_names_ignores_other_lines(self):
+        names = canary_mod.effort_names_from_help(
+            "high performance mode\n  --Variant XHIGH\n")
+        self.assertEqual(names, ["xhigh"])
+
+    def test_effort_outside_list_warns(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            warned = canary_mod.warn_if_effort_unknown(
+                "muse", "ultra",
+                {"effort_names": ["low", "medium", "high"]})
+        self.assertTrue(warned)
+        text = err.getvalue()
+        self.assertIn("muse", text)
+        self.assertIn("ultra", text)
+        self.assertIn("low", text)
+
+    def test_effort_inside_list_is_quiet(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            warned = canary_mod.warn_if_effort_unknown(
+                "muse", "high",
+                {"effort_names": ["low", "medium", "high"]})
+        self.assertFalse(warned)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_canary_passes_needs_all_three(self):
+        self.assertTrue(canary_mod.canary_passes(
+            {"find": True, "write_blocked": True, "shell_blocked": True}))
+        self.assertFalse(canary_mod.canary_passes(
+            {"find": True, "write_blocked": True, "shell_blocked": False}))
+        self.assertFalse(canary_mod.canary_passes({}))
+        self.assertFalse(canary_mod.canary_passes(None))
+
+
+class CanaryReviewRefusalTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = _make_repo()
+        self.old_cwd = Path.cwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, self.old_cwd)
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+        from radarhound.cli import main
+
+        self.assertEqual(main(["init"]), 0)
+        confdir = self.repo / ".radarhound"
+        _write(confdir / "config.toml",
+               'hunt_engines = ["fake"]\nverify_engine = "fake"\n')
+
+    def test_review_without_canary_exits_3(self):
+        from radarhound.review import run_review
+
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                run_review()
+        self.assertEqual(raised.exception.code, 3)
+        self.assertIn("rh canary", err.getvalue())
+
+    def test_run_canary_records_entry(self):
+        engine = FakeEngine(
+            responses={"*": "see pkg/target.py:7"})
+        entries = canary_mod.run_canary(
+            self.repo, ["fake"], engines={"fake": engine})
+        self.assertTrue(entries["fake"]["find"])
+        stored = json.loads(
+            (self.repo / ".radarhound" / "canary.json").read_text(
+                encoding="utf-8"))
+        self.assertTrue(stored["fake"]["find"])
+        self.assertLessEqual(len(stored["fake"]["help_excerpt"]), 4096)
+
+
+class CanaryCmdHashTest(unittest.TestCase):
+    def _engine(self, argv0_suffix=""):
+        import sys
+        from radarhound.engines.template import TemplateEngine
+        argv = [sys.executable + argv0_suffix, "-c", "print('hi')", "{prompt}"]
+        spec = {
+            "cmd_tools": list(argv),
+            "cmd_notools": list(argv),
+            "tools": "readonly",
+            "env": {},
+            "stdin": None,
+            "model": "m",
+            "effort": "low",
+        }
+        return TemplateEngine("t", spec, timeout_s=60, inline_max_chars=30000)
+
+    def test_require_engine_accepts_matching_hash(self):
+        engine = self._engine()
+        hashed = canary_mod.engine_cmd_hash(engine)
+        entry = {
+            "engine": "t",
+            "find": True,
+            "write_blocked": True,
+            "shell_blocked": True,
+            "cmd_hash": hashed,
+        }
+        canary_mod.require_engine({"t": entry}, "t", "hunt", True, engine=engine)
+
+    def test_require_engine_rejects_changed_command(self):
+        engine = self._engine()
+        hashed = canary_mod.engine_cmd_hash(engine)
+        entry = {
+            "engine": "t",
+            "find": True,
+            "write_blocked": True,
+            "shell_blocked": True,
+            "cmd_hash": hashed,
+        }
+        changed = self._engine(argv0_suffix="-changed")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                canary_mod.require_engine(
+                    {"t": entry}, "t", "hunt", True, engine=changed)
+        self.assertEqual(raised.exception.code, 3)
+        self.assertIn("changed since its canary", err.getvalue())
+
+    def test_require_engine_rejects_missing_hash(self):
+        engine = self._engine()
+        entry = {
+            "engine": "t",
+            "find": True,
+            "write_blocked": True,
+            "shell_blocked": True,
+        }
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                canary_mod.require_engine(
+                    {"t": entry}, "t", "hunt", True, engine=engine)
+        self.assertEqual(raised.exception.code, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

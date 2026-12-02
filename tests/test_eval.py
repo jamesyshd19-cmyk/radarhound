@@ -1,0 +1,323 @@
+"""Eval: title regex, leakage, denominator, matcher, side effects (B3)."""
+
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from radarhound import eval as eval_mod
+from radarhound import lessons as lessons_mod
+from radarhound.cli import main
+from radarhound.engines.fake import FakeEngine
+
+
+def _git(repo, *args):
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), proc.stderr))
+    return proc.stdout
+
+
+def _make_repo():
+    repo = Path(tempfile.mkdtemp(prefix="rh-test-eval-")).resolve()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "RH Test")
+    _git(repo, "config", "user.email", "rh-test@example.com")
+    (repo / "app.py").write_text("print(1)\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / "app.py").write_text("print(2)\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "head change")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    return repo, base, head
+
+
+def _setup_reviewable(repo):
+    from radarhound import canary as _canary_mod
+    from radarhound.engines.fake import FakeEngine as _Fake
+    (repo / ".radarhound" / "config.toml").write_text(
+        'hunt_engines = ["fake"]\nverify_engine = "fake"\n',
+        encoding="utf-8")
+    (repo / ".radarhound" / "canary.json").write_text(
+        json.dumps({"fake": {
+            "engine": "fake", "find": True, "write_blocked": True,
+            "shell_blocked": True, "effort_names": [],
+            "seconds": 0.1, "help_excerpt": "",
+            "ts": "2026-01-01T00:00:00+00:00",
+            "cmd_hash": _canary_mod.engine_cmd_hash(_Fake())}}),
+        encoding="utf-8")
+
+
+def _hunt_verify_engine(hunt_text, matcher_text=None):
+    verify_answer = json.dumps({
+        "index": 0, "verdict": "CONFIRMED",
+        "why": "yes", "evidence": ["app.py:1"]})
+
+    def respond(task, workdir, tools, model, effort):
+        if "Match each key finding" in task:
+            return matcher_text or ""
+        if task.startswith("## Findings under review"):
+            # Confirm every finding index present in the task.
+            lines = []
+            for match in re.finditer(r'"index":\s*(\d+)', task):
+                lines.append(json.dumps({
+                    "index": int(match.group(1)), "verdict": "CONFIRMED",
+                    "why": "yes", "evidence": ["app.py:1"]}))
+            return "\n".join(lines) if lines else verify_answer
+        return hunt_text
+
+    return FakeEngine(responses=respond)
+
+
+def _hunt_one():
+    return "\n".join([
+        json.dumps({
+            "severity": "Major", "category": "state bookkeeping",
+            "file": "app.py", "line_start": 1, "line_end": 1,
+            "title": "Wrong print", "body": "Prints the wrong number.",
+            "trigger": "Run it.", "evidence": ["app.py:1"],
+        }),
+        '{"done": true, "files_read": 1}',
+    ])
+
+
+def _key_entry(base, head, findings):
+    return {"base": base, "head": head, "from_mr_base": base,
+            "review_note": "note", "findings": findings}
+
+
+def _key_finding(sev, title, body, replies=None, line=1):
+    return {"sev": sev, "file": "app.py", "line": line,
+            "body": body, "replies": list(replies or [])}
+
+
+class EvalUnitTest(unittest.TestCase):
+    def test_title_regex_skips_category_line(self):
+        body = ("**Functional Correctness** | **Major** | x\n\n"
+                "**Real title for this finding here**\n\nDetail.")
+        self.assertEqual(
+            eval_mod.key_title(body), "Real title for this finding here")
+
+    def test_title_fallback_first_120_chars(self):
+        body = "plain body without bold"
+        self.assertEqual(eval_mod.key_title(body), body[:120])
+
+    def test_denominator_two_majors_one_declined_one_minor(self):
+        decline = eval_mod._decline_re()
+        findings = [
+            _key_finding("Major", "A", "**A title here**\n\nDetail.",
+                         replies=[]),
+            _key_finding("Major", "B", "**B title here**\n\nDetail.",
+                         replies=["Declined. by design"]),
+            _key_finding("Minor", "C", "**C title here**\n\nDetail.",
+                         replies=[]),
+        ]
+        denom = eval_mod.denominator_findings(findings, decline)
+        self.assertEqual(len(denom), 1)
+
+    def test_matcher_lines_scored(self):
+        mapping = eval_mod.parse_eval_matches(
+            "\n".join([
+                json.dumps({"key": 0, "rh": 0, "match": "same"}),
+                json.dumps({"key": 1, "rh": 1, "match": "half"}),
+                json.dumps({"key": 2, "rh": None, "match": "miss"}),
+                "not json",
+            ]), 4, 2)
+        # key 3 missing -> miss; invalid line -> ignored (miss by default).
+        self.assertEqual(mapping[0], (0, "same"))
+        self.assertEqual(mapping[1], (1, "half"))
+        self.assertEqual(mapping[2], (None, "miss"))
+        self.assertEqual(mapping[3], (None, "miss"))
+
+
+class EvalRunTest(unittest.TestCase):
+    def setUp(self):
+        self.repo, self.base, self.head = _make_repo()
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+        self.old_cwd = Path.cwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, self.old_cwd)
+        self.assertEqual(main(["init"]), 0)
+        _setup_reviewable(self.repo)
+
+    def _write_key(self, findings, mr="316"):
+        key = {mr: _key_entry(self.base, self.head, findings)}
+        path = self.repo / "key.json"
+        path.write_text(json.dumps(key), encoding="utf-8")
+        return path
+
+    def test_leakage_gate_exits_3_and_no_memory_passes(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        lessons_mod.add_lesson(
+            self.repo, "check", [], "Leaky rule.", source="app!400#1")
+        key_path = self._write_key([], mr="316")
+        with self.assertRaises(SystemExit) as raised:
+            eval_mod.run_eval(
+                self.repo, str(key_path), cfg, mrs="316",
+                no_memory=False, repeat=1, engines={})
+        self.assertEqual(raised.exception.code, 3)
+        # --no-memory runs with an empty lesson set.
+        engine = _hunt_verify_engine(_hunt_one(), json.dumps(
+            {"key": 0, "rh": None, "match": "miss"}))
+        run_id, recalls = eval_mod.run_eval(
+            self.repo, str(key_path), cfg, mrs="316",
+            no_memory=True, repeat=1,
+            engines={"fake": engine})
+        self.assertEqual(len(recalls), 1)
+
+    def test_unverifiable_exits_3_passes_with_flag(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        lessons_mod.add_lesson(
+            self.repo, "check", [], "Manual rule.", source="manual")
+        key_path = self._write_key([], mr="316")
+        with self.assertRaises(SystemExit) as raised:
+            eval_mod.run_eval(
+                self.repo, str(key_path), cfg, mrs="316",
+                no_memory=False, repeat=1, engines={})
+        self.assertEqual(raised.exception.code, 3)
+        engine = _hunt_verify_engine(_hunt_one())
+        run_id, _recalls = eval_mod.run_eval(
+            self.repo, str(key_path), cfg, mrs="316",
+            no_memory=False, repeat=1, allow_unverifiable=True,
+            engines={"fake": engine})
+        self.assertTrue(run_id)
+
+    def test_missing_sha_exits_2(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        key = {"316": _key_entry("0" * 40, self.head, [])}
+        path = self.repo / "key-missing.json"
+        path.write_text(json.dumps(key), encoding="utf-8")
+        with self.assertRaises(SystemExit) as raised:
+            eval_mod.run_eval(
+                self.repo, str(path), cfg, mrs="316",
+                no_memory=True, repeat=1,
+                engines={"fake": FakeEngine(responses="")})
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_eval_leaves_state_findings_lessons_untouched(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        findings = [
+            _key_finding("Major", "A", "**Kept major title**\n\nDetail.",
+                         replies=[]),
+        ]
+        key_path = self._write_key(findings, mr="316")
+        matcher = json.dumps({"key": 0, "rh": 0, "match": "same"})
+        engine = _hunt_verify_engine(_hunt_one(), matcher)
+        state_before = (self.repo / ".radarhound" / "state.json"
+                        ).read_bytes()
+        findings_before = (self.repo / ".radarhound" / "findings.jsonl"
+                           ).read_bytes()
+        lessons_mod.add_lesson(
+            self.repo, "check", [], "Eval memory rule.",
+            source="app!100#0", memory_dir=".radarhound/memory-eval")
+        eval_lessons_before = (
+            self.repo / ".radarhound" / "memory-eval" / "lessons.jsonl"
+        ).read_bytes()
+        eval_mod.run_eval(
+            self.repo, str(key_path), cfg, mrs="316",
+            no_memory=True, repeat=1,
+            engines={"fake": engine})
+        self.assertEqual(
+            (self.repo / ".radarhound" / "state.json").read_bytes(),
+            state_before)
+        self.assertEqual(
+            (self.repo / ".radarhound" / "findings.jsonl").read_bytes(),
+            findings_before)
+        self.assertTrue(
+            (self.repo / ".radarhound" / "memory-eval" / "lessons.jsonl"
+             ).read_bytes() == eval_lessons_before)
+
+    def test_repeat_2_writes_two_lines_and_prints_mean_spread(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        findings = [
+            _key_finding("Major", "A", "**Kept major title**\n\nDetail.",
+                         replies=[]),
+        ]
+        key_path = self._write_key(findings, mr="316")
+        matcher = json.dumps({"key": 0, "rh": 0, "match": "same"})
+        engine = _hunt_verify_engine(_hunt_one(), matcher)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            run_id, recalls = eval_mod.run_eval(
+                self.repo, str(key_path), cfg, mrs="316",
+                no_memory=True, repeat=2, seed=1,
+                engines={"fake": engine})
+        self.assertEqual(len(recalls), 2)
+        lines = (self.repo / ".radarhound" / "eval.jsonl"
+                 ).read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(lines), 2)
+        text = out.getvalue()
+        self.assertIn("mean", text)
+        self.assertIn("spread", text)
+        self.assertIn("MR 316", text)
+        eval_dir = self.repo / ".radarhound" / "eval" / run_id
+        self.assertTrue((eval_dir / "316-r1.json").is_file())
+        self.assertTrue((eval_dir / "316-r2.json").is_file())
+        self.assertTrue((eval_dir / "extras.md").is_file())
+
+    def test_extras_sampled_to_at_most_10_and_stable(self):
+        from radarhound.config import load as load_config
+
+        cfg = load_config(self.repo)
+        key_path = self._write_key([], mr="316")
+        parts = []
+        for idx in range(15):
+            parts.append(json.dumps({
+                "severity": "Minor", "category": "x",
+                "file": "app.py", "line_start": 1, "line_end": 1,
+                "title": "Extra %d" % idx, "body": "body %d" % idx,
+                "trigger": "t", "evidence": ["app.py:1"],
+            }))
+        parts.append('{"done": true, "files_read": 1}')
+        hunt_many = "\n".join(parts)
+        engine = _hunt_verify_engine(hunt_many, "")
+        run_id, _recalls = eval_mod.run_eval(
+            self.repo, str(key_path), cfg, mrs="316",
+            no_memory=True, repeat=1, seed=7,
+            engines={"fake": engine})
+        extras = (self.repo / ".radarhound" / "eval" / run_id
+                  / "extras.md").read_text(encoding="utf-8")
+        self.assertLessEqual(extras.count("## MR"), 10)
+        # Stable with the seed: rerun in a fresh repo state for eval
+        # output and compare the sampled titles.
+        (self.repo / ".radarhound" / "eval.jsonl").unlink()
+        shutil.rmtree(
+            str(self.repo / ".radarhound" / "eval"), ignore_errors=True)
+        engine2 = _hunt_verify_engine(hunt_many, "")
+        run_id2, _recalls2 = eval_mod.run_eval(
+            self.repo, str(key_path), cfg, mrs="316",
+            no_memory=True, repeat=1, seed=7,
+            engines={"fake": engine2})
+        extras2 = (self.repo / ".radarhound" / "eval" / run_id2
+                   / "extras.md").read_text(encoding="utf-8")
+        titles = re.findall(r"Extra \d+", extras)
+        titles2 = re.findall(r"Extra \d+", extras2)
+        self.assertEqual(titles, titles2)
+
+
+if __name__ == "__main__":
+    unittest.main()
