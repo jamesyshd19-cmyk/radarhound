@@ -15,7 +15,31 @@ so on the issue before you begin, so two people do not do the same thing.
 - **More engines verified.** `gemini`, `qwen` and `kilo` ship as untested
   command templates; `agy` and `codex` ship with tools off. Run `rh canary`
   on each, fix the template, and record what you found.
-- **PyPI release.** Today the install is from a clone.
+- **PyPI release.** `.github/workflows/release.yml` publishes when a version
+  tag is pushed. The first release is not out yet; until then the install is
+  from GitHub.
+- **npm launcher.** `npm/` holds a thin launcher that runs the PyPI release
+  through uv or pipx. Publish it after the first PyPI release, then add it to
+  the release workflow.
+
+## Setup and integrations
+
+- **One-command setup.** `rh setup`: a welcome banner, then init, canary and
+  profile in one go, with a chooser for the tool you work in (Claude Code,
+  Codex, Muse) that installs the right command files. Keep it standard
+  library only, and silent when output is not a terminal.
+- **A Claude Code skill.** One skill that carries the whole cycle (review,
+  present the findings, record verdicts, fix, review again), so a user can
+  say "review my branch" instead of typing a slash command.
+- **Command files for other tools.** Codex and Muse equivalents of the
+  `/rh-*` slash commands.
+- **A self-hosted pull-request bot.** On top of GitHub pull-request support
+  and real posting: review every new pull request, post one comment, fail a
+  merge check on a Critical or Major finding, and ship a Docker image, a
+  GitHub Action and a GitLab CI template.
+- **A challenger from another model family.** Let the verify pass run on a
+  different model family from the hunt pass, and measure whether that drops
+  more false findings.
 
 ## Review quality
 

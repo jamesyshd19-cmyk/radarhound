@@ -1,0 +1,34 @@
+{
+  "name": "radarhound",
+  "version": "0.1.0",
+  "description": "Radarhound: a local code reviewer that investigates the repository and learns from feedback",
+  "bin": {
+    "radarhound": "bin/radarhound.js",
+    "rh": "bin/radarhound.js"
+  },
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "code-review",
+    "llm",
+    "git",
+    "cli"
+  ],
+  "author": "Mohammedsaif Kordia",
+  "license": "MIT",
+  "homepage": "https://github.com/radarhound/radarhound",
+  "bugs": {
+    "url": "https://github.com/radarhound/radarhound/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/radarhound/radarhound.git",
+    "directory": "npm"
+  }
+}

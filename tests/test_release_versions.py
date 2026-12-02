@@ -1,0 +1,38 @@
+"""The Python package, its metadata and the npm launcher share one version."""
+
+import json
+import tomllib
+import unittest
+from pathlib import Path
+
+import radarhound
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class ReleaseVersionsTest(unittest.TestCase):
+    def test_one_version_everywhere(self):
+        with open(ROOT / "pyproject.toml", "rb") as handle:
+            project = tomllib.load(handle)["project"]
+        npm = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(project["version"], radarhound.__version__)
+        self.assertEqual(npm["version"], project["version"])
+        self.assertEqual(npm["name"], project["name"])
+
+    def test_npm_launcher_names_both_commands(self):
+        npm = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
+        with open(ROOT / "pyproject.toml", "rb") as handle:
+            scripts = tomllib.load(handle)["project"]["scripts"]
+        self.assertEqual(sorted(npm["bin"]), sorted(scripts))
+        for target in npm["bin"].values():
+            self.assertTrue((ROOT / "npm" / target).is_file(), target)
+
+    def test_npm_license_is_the_project_license(self):
+        self.assertEqual(
+            (ROOT / "npm" / "LICENSE").read_text(encoding="utf-8").split(),
+            (ROOT / "LICENSE").read_text(encoding="utf-8").split(),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
