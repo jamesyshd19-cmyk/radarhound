@@ -1,0 +1,2 @@
+# The npm launcher starts with a #! line, which must end in LF on every system.
+npm/bin/* text eol=lf
