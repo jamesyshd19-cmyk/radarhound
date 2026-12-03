@@ -6,6 +6,11 @@ change behaviour.
 
 ## Unreleased
 
+### Changed
+
+- `ROADMAP.md` lists 0.1.5, the fixes for problems found while reviewing
+  real projects. Issues carry a priority label.
+
 ## [0.1.4] - 2026-12-03
 
 ### Changed

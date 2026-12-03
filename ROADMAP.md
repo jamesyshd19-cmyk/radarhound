@@ -1,9 +1,10 @@
 # Roadmap
 
-The work is planned in four releases. Each one is a
+The work is planned in releases. Each one is a
 [milestone](https://github.com/mohammedsaif1990/radarhound/milestones) on GitHub,
 and every item in it is an issue. This page gives the themes; the issues hold
-the details.
+the details. Each issue has a `priority: high`, `priority: medium` or
+`priority: low` label; within a release, high goes first.
 
 To take an issue, say so on it before you begin, so two people do not do the
 same thing. Issues marked
@@ -12,16 +13,17 @@ and
 [`help wanted`](https://github.com/mohammedsaif1990/radarhound/labels/help%20wanted)
 are good places to start.
 
-## 0.1.3: The report tells the truth
+## 0.1.5: Fixes from real reviews
 
-[Milestone 1](https://github.com/mohammedsaif1990/radarhound/milestone/1). Small
-fixes to what a review reports, so a first user can trust every line of it:
+[Milestone 5](https://github.com/mohammedsaif1990/radarhound/milestone/5).
+Radarhound reviews real projects every day, and each problem those reviews
+hit in Radarhound itself becomes an issue labelled `field report`. This
+release fixes the ones that stop a review or make it report something wrong:
 
-- parallel reviews that collide on one git worktree name
-- saying when the computer slept during a review
-- pre-existing findings counted under the change's own severities
-- naming the engine that really ran each step
-- one real `rh review --pr N --post` run on a live pull request
+- an engine without a canary entry ends the review, or is replaced without
+  the summary saying so
+- the report names an ask engine whose answers could not be read
+- a group of findings asks for one verdict per member
 
 ## 0.2.0: Runs on every pull request
 
