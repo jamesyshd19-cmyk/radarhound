@@ -564,11 +564,16 @@ def render_markdown(payload, chunks, scope):
             payload.get("pre_existing") or "on",
             payload.get("pre_existing_config"),
         ))
-    header_line = ("Files: %d Depth: %s Engines: hunt=%s verify=%s Minutes: %.1f Calls: %d" % (
+    _engines_text = "hunt=%s verify=%s" % (
+        payload["engines"].get("hunt", "?"),
+        payload["engines"].get("verify", "?"))
+    if payload["engines"].get("ask"):
+        # Questions mode: the engine the ask step really ran on.
+        _engines_text += " ask=%s" % payload["engines"]["ask"]
+    header_line = ("Files: %d Depth: %s Engines: %s Minutes: %.1f Calls: %d" % (
         len(payload["files"]),
         payload["decision"]["depth"],
-        payload["engines"].get("hunt", "?"),
-        payload["engines"].get("verify", "?"),
+        _engines_text,
         payload.get("minutes", 0.0),
         payload["calls"]["count"],
     ))
@@ -596,6 +601,8 @@ def render_markdown(payload, chunks, scope):
         except Exception:
             pass
     lines.append(header_line)
+    for _engine_note in payload.get("engine_notes") or []:
+        lines.append("Engine note: %s" % _engine_note)
     try:
         _tokens_value = payload.get("tokens")
     except Exception:

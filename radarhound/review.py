@@ -412,7 +412,19 @@ def _build_engine(cfg, name, injected):
     return None  # pragma: no cover - _fail raises
 
 
-def _resolve_ask_engine(cfg, entries, injected, hunt_name, hunt_engine):
+def _engine_fallback(notes, message):
+    """Say on stderr that a step did not run on its configured engine.
+
+    ``notes`` (a list, or None) collects the same text for the report, so
+    the report names the engine that really ran the step.
+    """
+    print("radarhound: %s" % message, file=sys.stderr)
+    if notes is not None:
+        notes.append(message)
+
+
+def _resolve_ask_engine(cfg, entries, injected, hunt_name, hunt_engine,
+                        notes=None):
     """Resolve the questions-mode ask engine; fall back to hunt on failure."""
     import sys as _sys
 
@@ -432,28 +444,22 @@ def _resolve_ask_engine(cfg, entries, injected, hunt_name, hunt_engine):
         else:
             ask_engine = engines_mod.get_engine(ask_name, cfg)
     except Exception as exc:
-        print(
-            "radarhound: ask_engine '%s' not usable (%s); asking on %s"
-            % (ask_name, exc, hunt_name),
-            file=_sys.stderr,
-        )
+        _engine_fallback(
+            notes, "ask_engine '%s' not usable (%s); asking on %s"
+            % (ask_name, exc, hunt_name))
         return hunt_name, hunt_engine
     try:
         ok, message = canary_mod.engine_ok(
             entries, ask_name, "ask", False, cfg=cfg, engine=ask_engine)
     except Exception as exc:
-        print(
-            "radarhound: ask_engine '%s' not usable (%s); asking on %s"
-            % (ask_name, exc, hunt_name),
-            file=_sys.stderr,
-        )
+        _engine_fallback(
+            notes, "ask_engine '%s' not usable (%s); asking on %s"
+            % (ask_name, exc, hunt_name))
         return hunt_name, hunt_engine
     if not ok:
-        print(
-            "radarhound: ask_engine '%s' not usable (%s); asking on %s"
-            % (ask_name, message, hunt_name),
-            file=_sys.stderr,
-        )
+        _engine_fallback(
+            notes, "ask_engine '%s' not usable (%s); asking on %s"
+            % (ask_name, message, hunt_name))
         return hunt_name, hunt_engine
     return ask_name, ask_engine
 
@@ -490,7 +496,7 @@ def _sibling_readonly(cfg, entries, ask_name, ask_engine, hunt_name):
         return False
 
 
-def _resolve_triage_engine(cfg, entries, injected):
+def _resolve_triage_engine(cfg, entries, injected, notes=None):
     """Resolve the questions-mode triage engine; None means rank by risk."""
     import sys as _sys
 
@@ -510,29 +516,23 @@ def _resolve_triage_engine(cfg, entries, injected):
         else:
             triage_engine = engines_mod.get_engine(triage_name, cfg)
     except Exception as exc:
-        print(
-            "radarhound: triage_engine '%s' not usable (%s); ranking by risk"
-            % (triage_name, exc),
-            file=_sys.stderr,
-        )
+        _engine_fallback(
+            notes, "triage_engine '%s' not usable (%s); ranking by risk"
+            % (triage_name, exc))
         return None
     try:
         ok, message = canary_mod.engine_ok(
             entries, triage_name, "triage", False, cfg=cfg,
             engine=triage_engine)
     except Exception as exc:
-        print(
-            "radarhound: triage_engine '%s' not usable (%s); ranking by risk"
-            % (triage_name, exc),
-            file=_sys.stderr,
-        )
+        _engine_fallback(
+            notes, "triage_engine '%s' not usable (%s); ranking by risk"
+            % (triage_name, exc))
         return None
     if not ok:
-        print(
-            "radarhound: triage_engine '%s' not usable (%s); ranking by risk"
-            % (triage_name, message),
-            file=_sys.stderr,
-        )
+        _engine_fallback(
+            notes, "triage_engine '%s' not usable (%s); ranking by risk"
+            % (triage_name, message))
         return None
     return triage_name, triage_engine
 
@@ -1932,10 +1932,13 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         _ask_mode = str(getattr(cfg, "hunt_mode", "sweep") or "sweep")
     except Exception:
         _ask_mode = "sweep"
+    _engine_notes = []
     if _ask_mode == "questions":
         ask_name, ask_engine = _resolve_ask_engine(
-            cfg, entries, engines, hunt_name, hunt_engine)
-        triage_pair = _resolve_triage_engine(cfg, entries, engines)
+            cfg, entries, engines, hunt_name, hunt_engine,
+            notes=_engine_notes)
+        triage_pair = _resolve_triage_engine(
+            cfg, entries, engines, notes=_engine_notes)
         try:
             _sibling_step_on = bool(
                 getattr(cfg, "sibling_step", True)) and _pre_existing_on
@@ -2206,6 +2209,10 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         mode_hidden=hidden_findings,
         **_budget_payload_kwargs(cfg),
     )
+    if _effective_hunt_mode == "questions":
+        payload["engines"]["ask"] = ask_name
+        if _engine_notes:
+            payload["engine_notes"] = list(_engine_notes)
     json_path, md_path = output_mod.write_review(
         reviews_dir, review_id, payload, chunks, scope)
 

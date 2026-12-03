@@ -808,6 +808,18 @@ class AskEngineB9aTest(unittest.TestCase):
         self.assertTrue(any("checkable claim" in task for task in tasks))
         self.assertTrue(any("The claim to check" in task for task in tasks))
         self.assertIsNotNone(info)
+        # The report, not only stderr, names the engine that really asked
+        # and the step that makes the configured one usable.
+        md = Path(info["md"]).read_text(encoding="utf-8")
+        self.assertIn("Engines: hunt=fake verify=fake ask=fake ", md)
+        note = [line for line in md.splitlines()
+                if line.startswith("Engine note: ask_engine 'claude-opus'")]
+        self.assertEqual(len(note), 1, md[:600])
+        self.assertIn("rh canary claude-opus", note[0])
+        self.assertIn("asking on fake", note[0])
+        payload = json.loads(Path(info["json"]).read_text(encoding="utf-8"))
+        self.assertEqual(payload["engines"]["ask"], "fake")
+        self.assertEqual(len(payload["engine_notes"]), 2, payload["engine_notes"])
 
     def test_sweep_mode_does_not_resolve_ask_engine(self):
         from radarhound.cli import main
