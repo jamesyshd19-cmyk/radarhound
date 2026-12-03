@@ -78,6 +78,69 @@ def propose_call(finding):
     return "fix now"
 
 
+def added_lines(diff_text):
+    """Line numbers (new side) that a unified diff adds."""
+    added = set()
+    line_no = None
+    for line in str(diff_text or "").splitlines():
+        if line.startswith("@@"):
+            match = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+            line_no = int(match.group(1)) if match else None
+            continue
+        if line_no is None or line.startswith(("+++", "---")):
+            continue
+        if line.startswith("+"):
+            added.add(line_no)
+            line_no += 1
+        elif line.startswith("-"):
+            continue
+        elif line.startswith("\\"):
+            continue
+        else:
+            line_no += 1
+    return added
+
+
+def correct_origins(findings, scope, diff_text_by_file):
+    """A finding on code this change added is never pre-existing.
+
+    The verifier judges ``origin``; this overrides ``pre-existing`` when
+    the finding's file is new in the change, or when every line it cites
+    was added by the change. Returns the number of findings corrected.
+    """
+    new_files = set()
+    for item in getattr(scope, "files", None) or []:
+        if str(getattr(item, "status", "") or "").upper().startswith("A"):
+            new_files.add(str(item.path))
+    added_by_file = {}
+    corrected = 0
+    for finding in findings or []:
+        if not isinstance(finding, dict):
+            continue
+        if finding.get("origin") != "pre-existing":
+            continue
+        path = str(finding.get("file") or "")
+        if path in new_files:
+            why = "the file is new in this change"
+        else:
+            if path not in added_by_file:
+                added_by_file[path] = added_lines(
+                    (diff_text_by_file or {}).get(path, ""))
+            try:
+                start = int(finding.get("line_start") or 0)
+                end = int(finding.get("line_end") or start)
+            except (TypeError, ValueError):
+                continue
+            cited = set(range(start, max(start, end) + 1)) if start else set()
+            if not cited or not cited <= added_by_file[path]:
+                continue
+            why = "every line it cites was added by this change"
+        finding["origin"] = "introduced"
+        finding["origin_corrected"] = why
+        corrected += 1
+    return corrected
+
+
 def capped_severity(finding):
     """Return the shown severity after the rarity cap (B10).
 

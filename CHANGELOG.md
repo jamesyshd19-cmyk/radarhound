@@ -16,6 +16,10 @@ change behaviour.
   remote the clone tracks, and names the fresh one to pass with `--base`.
   Before, a clone whose `origin` was a stale local checkout reviewed a range
   several times too wide, already-merged changes included (#40).
+- A finding on code the change added is never filed as pre-existing. When
+  the verifier says pre-existing but the finding's file is new in the
+  change, or every line it cites was added by it, the finding counts as
+  introduced, and its `Call:` line says why (#41).
 
 ### Changed
 

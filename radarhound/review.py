@@ -2219,6 +2219,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             base_sha=scope.base_sha,
         )
         calls.extend(verify_calls)
+        findings_mod.correct_origins(kept, scope, diff_text_by_file)
         findings_mod.annotate_calls(kept)
         kept, history_dropped = _drop_history_findings(kept, cfg)
         structure_pins = 0
@@ -2979,6 +2980,7 @@ def run_eval_review(repo, base_sha, head_sha, cfg, engines=None,
             base_sha=base_sha,
         )
         calls.extend(verify_calls)
+        findings_mod.correct_origins(kept, scope, diff_text_by_file)
         findings_mod.annotate_calls(kept)
         kept, history_dropped = _drop_history_findings(kept, cfg)
         from .passes import group as group_mod

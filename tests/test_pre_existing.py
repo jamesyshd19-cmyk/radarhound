@@ -272,6 +272,9 @@ class OffModeB13Test(unittest.TestCase):
 
     def test_off_filters_store_and_report_but_keeps_file(self):
         from radarhound.review import run_review
+        # a.py exists before the change, which edits only line 1, so line
+        # 5 is old code (in a new file every line would be new).
+        _commit(self.repo, "a.py", "l0\nl2\nl3\nl4\nl5\nl6\n")
         _git(self.repo, "checkout", "-b", "feat")
         _commit(self.repo, "a.py", "l1\nl2\nl3\nl4\nl5\nl6\n")
         engines = _origin_engines([
@@ -320,6 +323,8 @@ class OnModeB13Test(unittest.TestCase):
 
     def test_on_reports_one_line_and_writes_file(self):
         from radarhound.review import run_review
+        # As above: line 5 of a.py is old code, line 1 is the change.
+        _commit(self.repo, "a.py", "l0\nl2\nl3\nl4\nl5\nl6\n")
         _git(self.repo, "checkout", "-b", "feat")
         _commit(self.repo, "a.py", "l1\nl2\nl3\nl4\nl5\nl6\n")
         engines = _origin_engines([("Old bug in old code",

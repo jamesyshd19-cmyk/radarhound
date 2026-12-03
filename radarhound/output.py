@@ -159,7 +159,15 @@ def _call_line(finding):
     if cost:
         parts.append(str(cost))
     if origin:
-        parts.append(str(origin))
+        try:
+            corrected = finding.get("origin_corrected")
+        except Exception:
+            corrected = None
+        if corrected:
+            # The verifier said pre-existing; the diff says otherwise.
+            parts.append("%s (not pre-existing: %s)" % (origin, corrected))
+        else:
+            parts.append(str(origin))
     if stakes:
         parts.append("stakes %s" % stakes)
     if likelihood:
