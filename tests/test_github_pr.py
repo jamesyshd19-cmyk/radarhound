@@ -203,6 +203,27 @@ class PullRequestReviewTest(unittest.TestCase):
         self.assertEqual(len(client.comments), 1)
         self.assertIn("Leak on error", client.comments[0]["body"])
 
+    def test_a_docs_only_push_with_scope_latest_keeps_the_comment(self):
+        # The first review posted findings that still apply; a later push
+        # with nothing to review must not replace them with "Nothing to
+        # review".
+        client = FakeGh(self._pr())
+        self._review(client, post=True)
+        _git(self.repo, "checkout", "feat-pr")
+        (self.repo / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
+        _git(self.repo, "add", "NOTES.md")
+        _git(self.repo, "commit", "-m", "docs push")
+        self.head = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "checkout", "main")
+        client.pr_data = self._pr()
+        info, err = self._review(client, post=True, scope_choice="latest")
+        self.assertEqual(len(client.comments), 1)
+        self.assertIn("Leak on error", client.comments[0]["body"])
+        self.assertNotIn("Nothing to review", client.comments[0]["body"])
+        self.assertIn("the comment on pull request #7 was left as it is", err)
+        self.assertIsNone(info["posted_url"])
+        self.assertIsNone(info["post_error"])
+
     def test_post_of_an_already_reviewed_range_posts_that_review(self):
         client = FakeGh(self._pr())
         self._review(client, scope_choice="mr")
@@ -390,6 +411,18 @@ class CommentBodyTest(unittest.TestCase):
         # Most severe first, so a cut drops the least severe.
         self.assertLess(body.index("### Major: Leak"),
                         body.index("### Minor: Small thing"))
+
+    def test_an_incomplete_review_says_why_and_names_a_sleep(self):
+        payload = {"id": "r1", "range": "a..b", "status": "incomplete",
+                   "hunt_mode": "sweep", "hunt_failures": [{"chunk": 1}],
+                   "chunks": [1, 2], "slept_seconds": 900, "findings": []}
+        body = github_mod.comment_body(payload)
+        self.assertIn("**This review is incomplete; some code was not "
+                      "checked.** 1 of 2 hunt chunks not answered", body)
+        self.assertIn("The computer slept for about 15 minutes during this "
+                      "review; run the review again.", body)
+        self.assertNotIn("(incomplete)", body)
+        self.assertNotIn("> INCOMPLETE", body)
 
     def test_only_pre_existing_findings_reads_as_no_findings(self):
         payload = {"id": "r1", "range": "a..b", "status": "reviewed",

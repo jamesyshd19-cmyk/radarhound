@@ -254,9 +254,18 @@ def comment_body(payload, repo=None, head_sha=None):
         lines.append("Only the commits since the last review were checked "
                      "(`--scope latest`).")
     if status not in ("reviewed", "skipped"):
+        # The report's own first line says what was not checked and why
+        # (a failed ask step, a spent budget, a computer that slept).
+        try:
+            why = output_mod.incomplete_warning(payload) or ""
+        except Exception:
+            why = ""
+        prefix = "> INCOMPLETE REVIEW: "
+        if why.startswith(prefix):
+            why = why[len(prefix):]
         lines.append("")
-        lines.append("**This review is incomplete** (%s); some code was not "
-                     "checked." % status)
+        lines.append("**This review is incomplete; some code was not "
+                     "checked.**" + (" " + why if why else ""))
     blocks = []
     for finding in findings:
         location = _location(finding)

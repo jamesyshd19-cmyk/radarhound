@@ -34,6 +34,9 @@ change behaviour.
 - `rh review --pr N --post` on a pull request with nothing to review (docs
   only, for example) now posts a short comment that says so. Before, it
   posted nothing and did not say why.
+- With `--scope latest`, a push that holds nothing to review leaves the
+  posted comment as it is, so earlier findings stay visible.
+- An incomplete review's posted comment says what was not checked and why.
 - The posted comment shows short commit ids, and a comment without findings
   no longer renders its summary line as a heading.
 

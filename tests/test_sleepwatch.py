@@ -58,6 +58,31 @@ class SleepWatchTest(unittest.TestCase):
         self._tick_after(5)
         self.assertEqual(self.watch.slept_seconds(), 900)
 
+    def test_an_older_reading_never_moves_the_last_one_back(self):
+        # Only the wall-clock fallback can go backwards. If the last
+        # reading moved back with it, the next tick would count a gap
+        # that never happened.
+        self.clock.now -= 600
+        self.watch.tick()
+        self.clock.now += 600 + 5
+        self.watch.tick()
+        self.assertEqual(self.watch.slept_seconds(), 0)
+
+    def test_the_default_clock_counts_up(self):
+        clock = sleepwatch.steady_clock()
+        first = clock()
+        self.assertIsInstance(first, float)
+        self.assertGreaterEqual(clock(), first)
+
+    def test_the_default_clock_is_not_moved_by_a_time_change(self):
+        # A forward correction of the system time must not read as sleep.
+        with mock.patch.object(sleepwatch.time, "time",
+                               side_effect=AssertionError("wall clock read")):
+            clock = sleepwatch.steady_clock()
+            if clock is sleepwatch.time.time:
+                self.skipTest("no steady clock that counts sleep here")
+            clock()
+
     def test_the_thread_starts_and_stops(self):
         with sleepwatch.SleepWatch(interval=0.01) as watch:
             thread = watch._thread
@@ -88,6 +113,31 @@ class SleptWarningTest(unittest.TestCase):
         record = {"status": "incomplete", "hunt_mode": "sweep",
                   "hunt_failures": [{"chunk": 1}], "chunks": [1, 2]}
         self.assertNotIn("slept", output_mod.incomplete_warning(record))
+
+
+class StageEnginesTest(unittest.TestCase):
+    def test_engines_that_answered_a_stage_in_order(self):
+        from radarhound import review as review_mod
+
+        folder = Path(tempfile.mkdtemp(prefix="rh-test-stage-")).resolve()
+        self.addCleanup(shutil.rmtree, str(folder), True)
+        calls = folder / "calls.jsonl"
+        rows = [
+            {"review_id": "r1", "stage": "ask", "engine": "opus", "rc": 1},
+            {"review_id": "r1", "stage": "ask", "engine": "sonnet", "rc": 0},
+            {"review_id": "r1", "stage": "ask", "engine": "opus", "rc": 0},
+            {"review_id": "r1", "stage": "ask", "engine": "sonnet", "rc": 0},
+            {"review_id": "r1", "stage": "probe", "engine": "haiku", "rc": 0},
+            {"review_id": "r2", "stage": "ask", "engine": "other", "rc": 0},
+        ]
+        calls.write_text(
+            "".join(json.dumps(row) + "\n" for row in rows) + "not json\n",
+            encoding="utf-8")
+        self.assertEqual(review_mod._stage_engines(calls, "r1", "ask"),
+                         ["sonnet", "opus"])
+        self.assertEqual(review_mod._stage_engines(calls, "r3", "ask"), [])
+        self.assertEqual(
+            review_mod._stage_engines(folder / "missing", "r1", "ask"), [])
 
 
 def _git(repo, *args):

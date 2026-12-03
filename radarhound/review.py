@@ -1241,6 +1241,34 @@ def _latest_state_error(key):
     raise SystemExit(2)
 
 
+def _stage_engines(calls_file, review_id, stage):
+    """Engines with a successful ``stage`` call in this review, in order."""
+    try:
+        text = Path(calls_file).read_text(encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        return []
+    names = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(entry, dict)
+                or entry.get("review_id") != review_id
+                or entry.get("stage") != stage):
+            continue
+        try:
+            failed = int(entry.get("rc", 0) or 0) != 0
+        except (TypeError, ValueError):
+            failed = True
+        name = str(entry.get("engine") or "")
+        if not failed and name and name not in names:
+            names.append(name)
+    return names
+
+
 def _time_by_pass_rows(calls_file, review_id):
     """Group ``calls.jsonl`` entries for ``review_id`` (B11, item 4).
 
@@ -1880,7 +1908,14 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         print(decision.reason)
         print(str(md_path))
         _skip_posted, _skip_post_error = None, None
-        if post and pr_number is not None:
+        if post and pr_number is not None and scope.incremental:
+            # Only the newest commits were looked at (--scope latest) and
+            # they hold nothing to review. Posting would replace a comment
+            # whose findings still apply to the pull request.
+            print("radarhound: nothing new to review; the comment on pull "
+                  "request #%d was left as it is" % pr_number,
+                  file=sys.stderr)
+        elif post and pr_number is not None:
             # A skipped review still answers on the pull request, so the
             # author is not left waiting for a comment that never comes.
             _skip_posted, _skip_post_error = _post_pr_review(
@@ -2210,7 +2245,16 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         **_budget_payload_kwargs(cfg),
     )
     if _effective_hunt_mode == "questions":
-        payload["engines"]["ask"] = ask_name
+        # The engines whose ask calls succeeded, from the call log: a
+        # failed ask call is retried on the next hunt engine, so the
+        # engine chosen before the run is not always the one that asked.
+        _ask_used = _stage_engines(calls_file, review_id, "ask")
+        payload["engines"]["ask"] = "+".join(_ask_used) or ask_name
+        _ask_others = [name for name in _ask_used if name != ask_name]
+        if _ask_others:
+            _engine_notes.append(
+                "ask calls failed on %s; %s wrote those questions"
+                % (ask_name, ", ".join(_ask_others)))
         if _engine_notes:
             payload["engine_notes"] = list(_engine_notes)
     _slept_s = 0.0

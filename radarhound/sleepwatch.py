@@ -5,15 +5,19 @@ is past its timeout and is stopped, and the report then reads as engine
 failures or a spent time budget. :class:`SleepWatch` lets the report say
 what really happened.
 
-A background thread wakes every few seconds and reads the wall clock. A
-gap between two wake-ups far longer than the interval means the process
-did not run in between: the computer slept (or the process was
-suspended). Clocks that stop during sleep cannot show this on every
-system, so the wall clock is compared with the wake-up interval instead.
+A background thread wakes every few seconds and reads a clock that keeps
+counting while the computer sleeps. A gap between two wake-ups far longer
+than the interval means the process did not run in between: the computer
+slept (or the process was suspended).
+
+The clock is one that a change of the system time cannot move
+(:func:`steady_clock`). Where the system has none, the wall clock is used,
+and a large forward correction of the system time then reads as a sleep.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -23,14 +27,44 @@ INTERVAL_S = 5.0
 THRESHOLD_S = 30.0
 
 
+def steady_clock():
+    """A clock in seconds that counts sleep and ignores time changes.
+
+    ``time.monotonic`` does not count sleep on Linux and macOS, so each
+    system gets the clock that does. Returns ``time.time`` (the wall
+    clock) when none is available.
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            tick = ctypes.windll.kernel32.GetTickCount64
+            tick.restype = ctypes.c_uint64
+            tick()
+            return lambda: tick() / 1000.0
+        except Exception:
+            return time.time
+    # Linux: CLOCK_BOOTTIME. macOS: CLOCK_MONOTONIC_RAW keeps counting
+    # during sleep (CLOCK_UPTIME_RAW is the one that stops).
+    name = "CLOCK_MONOTONIC_RAW" if sys.platform == "darwin" else "CLOCK_BOOTTIME"
+    clock_id = getattr(time, name, None)
+    if clock_id is None:
+        return time.time
+    try:
+        time.clock_gettime(clock_id)
+    except (OSError, AttributeError):
+        return time.time
+    return lambda: time.clock_gettime(clock_id)
+
+
 class SleepWatch:
     """Context manager that adds up the time the process did not run."""
 
     def __init__(self, interval=INTERVAL_S, threshold=THRESHOLD_S,
-                 clock=time.time):
+                 clock=None):
         self.interval = float(interval)
         self.threshold = float(threshold)
-        self._clock = clock
+        self._clock = clock if clock is not None else steady_clock()
         self._last = None
         self._slept = 0.0
         self._lock = threading.Lock()
@@ -38,33 +72,30 @@ class SleepWatch:
         self._thread = None
 
     def tick(self):
-        """Read the clock once and count the gap since the last read."""
-        now = self._clock()
+        """Read the clock once and count the gap since the last read.
+
+        The clock is read inside the lock, so two callers can never store
+        their readings out of order and count one gap twice.
+        """
         with self._lock:
+            now = self._clock()
             if self._last is not None:
                 gap = now - self._last - self.interval
                 if gap > self.threshold:
                     self._slept += gap
+                if now < self._last:
+                    return
             self._last = now
 
     def slept_seconds(self):
-        """Seconds the process did not run so far, including a gap that
-        ends right now."""
-        self.tick_if_due()
+        """Seconds the process did not run so far.
+
+        Reads the clock first: the review may ask right after a wake-up,
+        before the thread has seen the gap.
+        """
+        self.tick()
         with self._lock:
             return self._slept
-
-    def tick_if_due(self):
-        """Count a gap the thread has not seen yet (it may still be
-        waking up when the review asks)."""
-        now = self._clock()
-        with self._lock:
-            if self._last is None:
-                return
-            gap = now - self._last - self.interval
-            if gap > self.threshold:
-                self._slept += gap
-                self._last = now
 
     def _run(self):
         while not self._stop.wait(self.interval):
@@ -96,4 +127,4 @@ def minutes_text(seconds):
     return "about %d minute%s" % (minutes, "" if minutes == 1 else "s")
 
 
-__all__ = ["SleepWatch", "minutes_text"]
+__all__ = ["SleepWatch", "minutes_text", "steady_clock"]
