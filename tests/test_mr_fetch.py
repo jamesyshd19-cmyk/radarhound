@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -80,6 +81,31 @@ class MrFetchTest(unittest.TestCase):
                       err.getvalue())
 
 
+    def test_a_commit_id_that_is_not_one_never_reaches_git(self):
+        from radarhound import gitlab as gitlab_mod
+
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as raised,                 unittest.mock.patch("radarhound.gitutil.run") as run:
+            gitlab_mod.ensure_mr_commits(
+                self.repo, "group/sub", 10, "--upload-pack=touch x",
+                self.head)
+        self.assertEqual(raised.exception.code, 2)
+        run.assert_not_called()
+        self.assertIn("not a commit id", err.getvalue())
+
+    def test_a_push_url_alone_does_not_pick_the_remote(self):
+        from radarhound import gitlab as gitlab_mod
+
+        _git(self.repo, "remote", "add", "mirror", str(self.tmp / "mirror"))
+        _git(self.repo, "remote", "set-url", "--push", "mirror",
+             "git@gitlab.example.com:group/other.git")
+        _git(self.repo, "remote", "set-url", "--push", "gitlab",
+             "git@gitlab.example.com:group/sub.git")
+        self.assertEqual(gitlab_mod._fetch_remote(self.repo, "group/sub"),
+                         "gitlab")
+        self.assertEqual(gitlab_mod._fetch_remote(self.repo, "group/other"),
+                         "origin")
+
 class StaleBaseTest(unittest.TestCase):
     """The base is behind the same branch on another remote (#40)."""
 
@@ -128,6 +154,24 @@ class StaleBaseTest(unittest.TestCase):
         self.assertEqual([item.path for item in info["scope"].files],
                          ["f.py"])
 
+
+    def test_a_diverged_copy_is_not_called_ahead(self):
+        from radarhound.review import run_review
+
+        # The other remote's copy has a commit of its own and lacks the
+        # one origin has: a fork, not a fresher base.
+        _git(self.repo, "update-ref", "refs/remotes/origin/main",
+             _git(self.repo, "rev-parse", "hosted/main").strip())
+        (self.local / "own.py").write_text("own = 1\n", encoding="utf-8")
+        _git(self.local, "add", "own.py")
+        _git(self.local, "-c", "user.name=T", "-c", "user.email=t@e.com",
+             "commit", "-m", "own")
+        _git(self.repo, "fetch", "--quiet", "origin")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            info = run_review(repo=self.repo, base="hosted/main",
+                              head="feat", dry_run=True)
+        self.assertEqual([item.path for item in info["scope"].files],
+                         ["f.py"])
 
 if __name__ == "__main__":
     unittest.main()

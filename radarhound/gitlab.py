@@ -124,7 +124,9 @@ def _fetch_remote(root, project):
     wanted = str(project or "").lower().strip("/")
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) < 2:
+        # Only fetch URLs: a remote's pushurl can name the project while
+        # its url is a mirror without the merge-request refs.
+        if len(parts) < 3 or parts[2] != "(fetch)":
             continue
         url = parts[1].lower().replace("\\", "/").rstrip("/")
         if url.endswith(".git"):
@@ -142,6 +144,13 @@ def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True):
     """
     from . import gitutil
 
+    for sha in (head_sha, base_sha):
+        # The ids come from the API; one that is not a commit id (or that
+        # starts with "-") never reaches a git command line.
+        if not re.match(r"^[0-9a-fA-F]{7,64}$", str(sha or "")):
+            print("radarhound: MR !%d names %r as a commit, which is not a "
+                  "commit id" % (number, sha), file=sys.stderr)
+            raise SystemExit(2)
     wanted = [sha for sha in (head_sha, base_sha) if not _has_commit(root, sha)]
     if not wanted:
         return
@@ -153,14 +162,21 @@ def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True):
               "git fetch %s %s" % (wanted[0], number, remote, refspec),
               file=sys.stderr)
         raise SystemExit(2)
-    refspecs = [refspec] + [sha for sha in wanted if sha == base_sha]
     try:
-        gitutil.run(["fetch", "--quiet", "--no-tags", remote] + refspecs,
+        gitutil.run(["fetch", "--quiet", "--no-tags", remote, refspec],
                     cwd=str(root))
     except gitutil.GitError as exc:
         print("radarhound: could not fetch MR !%d from %s: %s"
               % (number, remote, exc), file=sys.stderr)
         raise SystemExit(2)
+    if not _has_commit(root, base_sha):
+        # Not every server serves a commit by id; the check below says
+        # so when this fetch did not bring the base either.
+        try:
+            gitutil.run(["fetch", "--quiet", "--no-tags", remote, base_sha],
+                        cwd=str(root))
+        except gitutil.GitError:
+            pass
     for sha in wanted:
         if not _has_commit(root, sha):
             print("radarhound: commit %s of MR !%d is not on %s; the merge "

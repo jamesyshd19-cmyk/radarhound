@@ -1314,7 +1314,9 @@ def _refuse_if_behind_other_remote(root, base, remote, branch, remotes):
     base branch there while the hosting remote is ahead; the range then
     takes in changes already merged there, and the review costs many
     times what the branch needs. Only remotes that already track the
-    branch are fetched; one that cannot be reached is skipped.
+    branch are fetched, with no password prompt and a time limit; one that
+    cannot be reached is skipped. A copy that has diverged (a fork with
+    commits of its own) is not "ahead" and is left alone.
     """
     from . import gitutil
 
@@ -1328,7 +1330,13 @@ def _refuse_if_behind_other_remote(root, base, remote, branch, remotes):
         except gitutil.GitError:
             continue
         try:
-            gitutil.run(["fetch", "-q", other, branch], cwd=str(root))
+            gitutil.run(["fetch", "-q", other, branch], cwd=str(root),
+                        env={"GIT_TERMINAL_PROMPT": "0"}, timeout=60)
+        except gitutil.GitError:
+            continue
+        try:
+            gitutil.run(["merge-base", "--is-ancestor", base, ref],
+                        cwd=str(root))
         except gitutil.GitError:
             continue
         try:
