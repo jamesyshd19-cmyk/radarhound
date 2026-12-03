@@ -118,16 +118,23 @@ class ReviewFindingsTest(unittest.TestCase):
             SimpleNamespace(path="new.py", status="A", old_path=None),
             SimpleNamespace(path="old.py", status="D", old_path=None),
         ])
-        # new.py is mostly new, but line 1 is copied from old.py.
-        diffs = {"new.py": "@@ -0,0 +1,4 @@\n+copied()\n+a()\n+b()\n+c()\n",
-                 "old.py": "@@ -1,1 +0,0 @@\n-copied()\n"}
+        # new.py is mostly new, but line 1 is copied from old.py, and both
+        # files end a function with the same short "return None".
+        diffs = {"new.py": "@@ -0,0 +1,8 @@\n+total = compute_total(cart)\n"
+                           "+def fresh_helper(order):\n"
+                           "+    order.mark_paid(now=True)\n"
+                           "+    return None\n+tail()\n+more()\n"
+                           "+again()\n+last()\n",
+                 "old.py": "@@ -1,2 +0,0 @@\n-total = compute_total(cart)\n"
+                           "-    return None\n"}
         carried = {"file": "new.py", "line_start": 1, "line_end": 1,
                    "origin": "pre-existing"}
-        fresh = {"file": "new.py", "line_start": 3, "line_end": 3,
+        fresh = {"file": "new.py", "line_start": 2, "line_end": 4,
                  "origin": "pre-existing"}
         self.assertEqual(findings_mod.correct_origins(
             [carried, fresh], scope, diffs), 1)
         self.assertEqual(carried["origin"], "pre-existing")
+        # One shared short line does not make a new function old code.
         self.assertEqual(fresh["origin"], "introduced")
 
     def test_a_huge_line_range_is_not_expanded(self):
