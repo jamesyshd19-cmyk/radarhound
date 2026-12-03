@@ -106,6 +106,23 @@ def added_lines(diff_text):
     return added
 
 
+def _diff_line_texts(diff_text, sign):
+    """The stripped, non-blank texts of the lines a diff adds (``+``)
+    or removes (``-``), file headers left out."""
+    out = set()
+    in_hunk = False
+    for line in str(diff_text or "").split(chr(10)):
+        line = line.rstrip(chr(13))
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if in_hunk and line.startswith(sign):
+            text = line[1:].strip()
+            if text:
+                out.add(text)
+    return out
+
+
 def correct_origins(findings, scope, diff_text_by_file):
     """A finding on code this change added is never pre-existing.
 
@@ -114,12 +131,14 @@ def correct_origins(findings, scope, diff_text_by_file):
     was added by the change. Returns the number of findings corrected.
     """
     files = list(getattr(scope, "files", None) or [])
-    # A file that was deleted in the same change may have moved to an
-    # "added" path (a rename below git's similarity threshold), so an added
-    # file is called new only when the change deleted nothing.
-    deleted_any = any(
-        str(getattr(item, "status", "") or "").upper().startswith("D")
-        for item in files)
+    texts = diff_text_by_file or {}
+    # Lines the change deleted with whole files: an "added" file that
+    # carries many of them was moved (a rename below git's similarity
+    # threshold), not written in this change.
+    deleted_lines = set()
+    for item in files:
+        if str(getattr(item, "status", "") or "").upper().startswith("D"):
+            deleted_lines |= _diff_line_texts(texts.get(str(item.path), ""), "-")
     new_files = set()
     moved = set()
     for item in files:
@@ -129,8 +148,9 @@ def correct_origins(findings, scope, diff_text_by_file):
             # added; its lines say nothing about what the change wrote.
             moved.add(str(item.path))
         elif status.startswith("A"):
-            if deleted_any:
-                # Possibly moved: its diff shows every line as added too.
+            own = _diff_line_texts(texts.get(str(item.path), ""), "+")
+            if own and deleted_lines and (
+                    len(own & deleted_lines) >= 0.3 * len(own)):
                 moved.add(str(item.path))
             else:
                 new_files.add(str(item.path))

@@ -90,11 +90,28 @@ class ReviewFindingsTest(unittest.TestCase):
         maybe_moved = {"file": "new.py", "line_start": 1, "line_end": 1,
                        "origin": "pre-existing"}
         whole = "@@ -0,0 +1,2 @@\n+a\n+b\n"
+        # new.py carries the lines deleted with old.py: a move.
+        gone = "@@ -1,2 +0,0 @@\n-a\n-b\n"
         self.assertEqual(findings_mod.correct_origins(
             [renamed, maybe_moved], scope,
-            {"helpers.py": whole, "new.py": whole}), 0)
+            {"helpers.py": whole, "new.py": whole, "old.py": gone}), 0)
         self.assertEqual(renamed["origin"], "pre-existing")
         self.assertEqual(maybe_moved["origin"], "pre-existing")
+
+    def test_an_unrelated_deletion_does_not_stop_the_correction(self):
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="new.py", status="A", old_path=None),
+            SimpleNamespace(path="old_cfg.py", status="D", old_path=None),
+        ])
+        finding = {"file": "new.py", "line_start": 1, "line_end": 1,
+                   "origin": "pre-existing"}
+        diffs = {"new.py": "@@ -0,0 +1,2 @@" + chr(10) + "+fresh()" + chr(10)
+                 + "+more()" + chr(10),
+                 "old_cfg.py": "@@ -1,2 +0,0 @@" + chr(10) + "-KEY = 1"
+                 + chr(10) + "-OTHER = 2" + chr(10)}
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], scope, diffs), 1)
+        self.assertEqual(finding["origin"], "introduced")
 
     def test_a_huge_line_range_is_not_expanded(self):
         finding = {"file": "a.py", "line_start": 5, "line_end": 10 ** 9,
