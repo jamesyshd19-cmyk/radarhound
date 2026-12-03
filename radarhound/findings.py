@@ -82,12 +82,17 @@ def added_lines(diff_text):
     """Line numbers (new side) that a unified diff adds."""
     added = set()
     line_no = None
-    for line in str(diff_text or "").splitlines():
+    # Split on newlines only: a form feed or a Unicode separator inside a
+    # source line must not start a new one.
+    for line in str(diff_text or "").split("\n"):
+        line = line[:-1] if line.endswith("\r") else line
         if line.startswith("@@"):
             match = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
             line_no = int(match.group(1)) if match else None
             continue
-        if line_no is None or line.startswith(("+++", "---")):
+        # File headers (+++/---) come before the first hunk; inside a hunk
+        # "+++x" is an added line "++x".
+        if line_no is None:
             continue
         if line.startswith("+"):
             added.add(line_no)
@@ -108,10 +113,27 @@ def correct_origins(findings, scope, diff_text_by_file):
     the finding's file is new in the change, or when every line it cites
     was added by the change. Returns the number of findings corrected.
     """
+    files = list(getattr(scope, "files", None) or [])
+    # A file that was deleted in the same change may have moved to an
+    # "added" path (a rename below git's similarity threshold), so an added
+    # file is called new only when the change deleted nothing.
+    deleted_any = any(
+        str(getattr(item, "status", "") or "").upper().startswith("D")
+        for item in files)
     new_files = set()
-    for item in getattr(scope, "files", None) or []:
-        if str(getattr(item, "status", "") or "").upper().startswith("A"):
-            new_files.add(str(item.path))
+    moved = set()
+    for item in files:
+        status = str(getattr(item, "status", "") or "").upper()
+        if getattr(item, "old_path", None) or status[:1] in ("R", "C"):
+            # The path-limited diff of a renamed file shows every line as
+            # added; its lines say nothing about what the change wrote.
+            moved.add(str(item.path))
+        elif status.startswith("A"):
+            if deleted_any:
+                # Possibly moved: its diff shows every line as added too.
+                moved.add(str(item.path))
+            else:
+                new_files.add(str(item.path))
     added_by_file = {}
     corrected = 0
     for finding in findings or []:
@@ -120,6 +142,8 @@ def correct_origins(findings, scope, diff_text_by_file):
         if finding.get("origin") != "pre-existing":
             continue
         path = str(finding.get("file") or "")
+        if path in moved:
+            continue
         if path in new_files:
             why = "the file is new in this change"
         else:
@@ -131,8 +155,11 @@ def correct_origins(findings, scope, diff_text_by_file):
                 end = int(finding.get("line_end") or start)
             except (TypeError, ValueError):
                 continue
-            cited = set(range(start, max(start, end) + 1)) if start else set()
-            if not cited or not cited <= added_by_file[path]:
+            end = max(start, end)
+            added = added_by_file[path]
+            if start < 1 or end - start + 1 > len(added):
+                continue
+            if not all(number in added for number in range(start, end + 1)):
                 continue
             why = "every line it cites was added by this change"
         finding["origin"] = "introduced"

@@ -68,5 +68,40 @@ class CorrectOriginsTest(unittest.TestCase):
                       "this change)", output_mod._call_line(finding))
 
 
+class ReviewFindingsTest(unittest.TestCase):
+    """What the self-review of #52 found."""
+
+    def test_an_added_line_that_starts_with_plus_plus(self):
+        diff = "--- a/x\n+++ b/x\n@@ -1,2 +1,4 @@\n a\n++++x\n+b\n c\n"
+        self.assertEqual(findings_mod.added_lines(diff), {2, 3})
+
+    def test_a_form_feed_inside_a_line_does_not_split_it(self):
+        diff = "@@ -1,1 +1,3 @@\n a\n+foo\x0cbar\n+next\n"
+        self.assertEqual(findings_mod.added_lines(diff), {2, 3})
+
+    def test_renamed_and_possibly_moved_files_keep_the_verifier_word(self):
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="helpers.py", status="R", old_path="utils.py"),
+            SimpleNamespace(path="new.py", status="A", old_path=None),
+            SimpleNamespace(path="old.py", status="D", old_path=None),
+        ])
+        renamed = {"file": "helpers.py", "line_start": 1, "line_end": 1,
+                   "origin": "pre-existing"}
+        maybe_moved = {"file": "new.py", "line_start": 1, "line_end": 1,
+                       "origin": "pre-existing"}
+        whole = "@@ -0,0 +1,2 @@\n+a\n+b\n"
+        self.assertEqual(findings_mod.correct_origins(
+            [renamed, maybe_moved], scope,
+            {"helpers.py": whole, "new.py": whole}), 0)
+        self.assertEqual(renamed["origin"], "pre-existing")
+        self.assertEqual(maybe_moved["origin"], "pre-existing")
+
+    def test_a_huge_line_range_is_not_expanded(self):
+        finding = {"file": "a.py", "line_start": 5, "line_end": 10 ** 9,
+                   "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], _scope(), {"a.py": DIFF}), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
