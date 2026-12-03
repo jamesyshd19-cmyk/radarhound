@@ -1,8 +1,9 @@
 # Contributing
 
 Thanks for looking. The project is early, so the most useful contributions
-are the ones in [ROADMAP.md](ROADMAP.md): GitHub support, Linux and macOS
-fixes, more verified engines, and a public eval set.
+are the open [issues](https://github.com/radarhound/radarhound/issues);
+[ROADMAP.md](ROADMAP.md) groups them into releases. Real reviews on Linux and
+macOS, more verified engines, and a public evaluation set help the most.
 
 ## Set up
 
@@ -44,6 +45,7 @@ need no model and no account.
 | `radarhound/lessons.py`, `feedback.py`, `distill.py` | Project memory |
 | `radarhound/structure.py` | Source-text test prediction (no model) |
 | `radarhound/gitlab.py` | GitLab client (`glab`) |
+| `radarhound/github.py` | GitHub pull requests (`gh`) |
 
 Tags such as `B24` in docstrings are the order the features were built in.
 They carry no other meaning.
@@ -52,6 +54,8 @@ They carry no other meaning.
 
 - One change per pull request, with the reason in the description.
 - Run the full test suite first.
+- Add a line to `CHANGELOG.md` under `Unreleased` for anything a user would
+  notice.
 - New config keys need a default, a comment in the generated `config.toml`,
   and a test.
 

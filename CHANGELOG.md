@@ -4,6 +4,13 @@ What changed in each release. The newest release is first. Versions follow
 [semantic versioning](https://semver.org); before 1.0, a minor version may
 change behaviour.
 
+## Unreleased
+
+### Changed
+
+- `ROADMAP.md` now gives the four planned releases and links to their
+  milestones; the items themselves are GitHub issues.
+
 ## [0.1.2] - 2026-12-03
 
 ### Added

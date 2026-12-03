@@ -1,54 +1,64 @@
 # Roadmap
 
-Open work, roughly in order of value. Each item is a good place to start; say
-so on the issue before you begin, so two people do not do the same thing.
+The work is planned in four releases. Each one is a
+[milestone](https://github.com/radarhound/radarhound/milestones) on GitHub,
+and every item in it is an issue. This page gives the themes; the issues hold
+the details.
 
-## Reach
+To take an issue, say so on it before you begin, so two people do not do the
+same thing. Issues marked
+[`good first issue`](https://github.com/radarhound/radarhound/labels/good%20first%20issue)
+and
+[`help wanted`](https://github.com/radarhound/radarhound/labels/help%20wanted)
+are good places to start.
 
-- **Learn from GitHub pull requests.** `rh review --pr N --post` reviews a
-  pull request and posts one comment, but `rh learn --from-gitlab` (learning
-  from a review bot's findings and your replies) is GitLab only. Add
-  `rh learn --from-github` on top of `radarhound/github.py`.
-- **Linux and macOS.** The tests pass on all three systems in CI, but real
-  reviews with a real engine have only been run on Windows. Run `rh canary`
-  and a review there, and report what breaks.
-- **Post on GitLab.** On GitHub `--post` writes one comment; on GitLab it
-  still prints the `glab` calls and posts nothing.
-- **More engines verified.** `gemini`, `qwen` and `kilo` ship as untested
-  command templates; `agy` and `codex` ship with tools off. Run `rh canary`
-  on each, fix the template, and record what you found.
+## 0.1.3: The report tells the truth
 
-## Setup and integrations
+[Milestone 1](https://github.com/radarhound/radarhound/milestone/1). Small
+fixes to what a review reports, so a first user can trust every line of it:
 
-- **Slash commands for Codex and OpenCode.** `rh setup` installs the skill
-  for both, but the `/rh-*` shortcuts exist only for Claude Code.
-- **Arrow-key chooser.** `rh setup` asks for a number today.
-- **A self-hosted pull-request bot.** On top of `rh review --pr N --post`:
-  review every new pull request, fail a
-  merge check on a Critical or Major finding, and ship a Docker image, a
-  GitHub Action and a GitLab CI template.
-- **A challenger from another model family.** Let the verify pass run on a
-  different model family from the hunt pass, and measure whether that drops
-  more false findings.
+- parallel reviews that collide on one git worktree name
+- saying when the computer slept during a review
+- pre-existing findings counted under the change's own severities
+- naming the engine that really ran each step
+- one real `rh review --pr N --post` run on a live pull request
 
-## Review quality
+## 0.2.0: Runs on every pull request
 
-- **Arithmetic order on money paths.** A round-then-multiply defect (shares
-  that no longer add up to the total) was missed. Add a hunt question for
-  "does the split still add up", and a seeded case to the eval set.
-- **Symbols that cannot resolve.** New test code that names a type or import
-  that does not exist is only caught by a prompt question today. Resolve the
-  symbols against an index instead, without a build.
-- **A public eval set.** The answer key used so far is from a private
-  project. A small open one (seeded defects in an open repository) would let
-  anyone score a change with `rh eval`.
+[Milestone 2](https://github.com/radarhound/radarhound/milestone/2). Review
+each pull request automatically, on GitHub and GitLab:
 
-## Robustness
+- a GitHub Action and a GitLab CI template
+- `--fail-on`, so a check can block a merge on a Critical or Major finding
+- real posting on GitLab merge requests (today only GitHub posts)
+- `rh learn --from-github`: learn from review bots and your replies
 
-- **An engine that cannot start.** A start failure (for example out of
-  memory) should stop the pass at the first call, not after
-  `engine_fail_streak` calls.
-- **Cap parallel calls by free memory.**
+## 0.2.x: Any agent, any system
+
+[Milestone 3](https://github.com/radarhound/radarhound/milestone/3). The
+tests pass on Windows, Linux and macOS, but real reviews have only been run
+on Windows, with Claude Code:
+
+- real reviews on Linux and macOS
+- slash commands and skill checks for Codex and OpenCode
+- the engines that ship untested (`gemini`, `qwen`, `kilo`, `agy`, `codex`)
+- an arrow-key chooser in `rh setup`
+
+## 0.3.0: Finds more, faster
+
+[Milestone 4](https://github.com/radarhound/radarhound/milestone/4). Close
+known misses and measure the result:
+
+- a public evaluation set, so anyone can score a change with `rh eval`
+- a missed defect shape: an amount rounded before it is multiplied
+- names in new test code that cannot resolve
+- a verifier from a different model family
+- stopping at once when an engine cannot start
+
+## Not scheduled
+
+- A Docker image for a self-hosted pull-request bot.
+- A cap on parallel engine calls by free memory.
 
 ## Housekeeping
 
