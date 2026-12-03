@@ -99,6 +99,77 @@ def _project_or_exit(cfg):
     return project
 
 
+def _has_commit(root, sha):
+    from . import gitutil
+
+    try:
+        gitutil.run(["cat-file", "-e", "%s^{commit}" % sha], cwd=str(root))
+        return True
+    except gitutil.GitError:
+        return False
+
+
+def _fetch_remote(root, project):
+    """The remote whose URL names ``project``, else ``origin``.
+
+    A clone's ``origin`` can be another local checkout; GitLab's
+    ``refs/merge-requests/N/head`` only exist on the GitLab remote.
+    """
+    from . import gitutil
+
+    try:
+        out = gitutil.run(["remote", "-v"], cwd=str(root))
+    except gitutil.GitError:
+        return "origin"
+    wanted = str(project or "").lower().strip("/")
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        url = parts[1].lower().replace("\\", "/").rstrip("/")
+        if url.endswith(".git"):
+            url = url[:-4]
+        if wanted and (url.endswith("/" + wanted) or url.endswith(":" + wanted)):
+            return parts[0]
+    return "origin"
+
+
+def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True):
+    """Fetch the MR's head (and base) when they are missing locally.
+
+    With ``fetch`` off (``--no-fetch``, ``--dry-run``) nothing is
+    fetched and a missing commit exits 2, naming the fetch to run.
+    """
+    from . import gitutil
+
+    wanted = [sha for sha in (head_sha, base_sha) if not _has_commit(root, sha)]
+    if not wanted:
+        return
+    remote = _fetch_remote(root, project)
+    refspec = "refs/merge-requests/%d/head" % number
+    if not fetch:
+        print("radarhound: commit %s of MR !%d is not in the local repo, and "
+              "fetching is off (--no-fetch or --dry-run); fetch it with: "
+              "git fetch %s %s" % (wanted[0], number, remote, refspec),
+              file=sys.stderr)
+        raise SystemExit(2)
+    refspecs = [refspec] + [sha for sha in wanted if sha == base_sha]
+    try:
+        gitutil.run(["fetch", "--quiet", "--no-tags", remote] + refspecs,
+                    cwd=str(root))
+    except gitutil.GitError as exc:
+        print("radarhound: could not fetch MR !%d from %s: %s"
+              % (number, remote, exc), file=sys.stderr)
+        raise SystemExit(2)
+    for sha in wanted:
+        if not _has_commit(root, sha):
+            print("radarhound: commit %s of MR !%d is not on %s; the merge "
+                  "request probably changed (a force-push) while it was "
+                  "read. Run the review again." % (sha, number, remote),
+                  file=sys.stderr)
+            raise SystemExit(2)
+
+
 def fetch_mr(client, project, mr_number):
     """Fetch ``projects/<p>/merge_requests/<mr>`` (diff_refs fetch).
 

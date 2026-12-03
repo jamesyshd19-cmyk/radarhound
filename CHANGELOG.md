@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+### Fixed
+
+- `rh review --mr N` fetches the merge request's commits when they are not
+  in the clone yet (after a push, say), from the remote that names
+  `gitlab_project`, as `--pr N` already did. Before, it stopped with "fetch
+  the MR branch first" (#39).
+- A review refuses a base branch that is behind the same branch on another
+  remote the clone tracks, and names the fresh one to pass with `--base`.
+  Before, a clone whose `origin` was a stale local checkout reviewed a range
+  several times too wide, already-merged changes included (#40).
+
 ### Changed
 
 - `ROADMAP.md` lists 0.1.6, the second round of fixes for problems found

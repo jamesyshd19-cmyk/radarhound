@@ -1254,6 +1254,8 @@ def _ensure_base_fresh(root, base, no_fetch):
                     file=sys.stderr,
                 )
                 raise SystemExit(2)
+            _refuse_if_behind_other_remote(
+                root, base, maybe_remote, maybe_branch, remotes)
             return
     try:
         upstream = gitutil.run(
@@ -1300,6 +1302,50 @@ def _ensure_base_fresh(root, base, no_fetch):
             file=sys.stderr,
         )
         raise SystemExit(2)
+    if up_remote in remotes:
+        _refuse_if_behind_other_remote(
+            root, base, up_remote, up_branch, remotes)
+
+
+def _refuse_if_behind_other_remote(root, base, remote, branch, remotes):
+    """Exit 2 when ``base`` is behind ``branch`` on another remote.
+
+    A clone whose ``origin`` is another local checkout can have a stale
+    base branch there while the hosting remote is ahead; the range then
+    takes in changes already merged there, and the review costs many
+    times what the branch needs. Only remotes that already track the
+    branch are fetched; one that cannot be reached is skipped.
+    """
+    from . import gitutil
+
+    for other in remotes or []:
+        if other == remote:
+            continue
+        ref = "%s/%s" % (other, branch)
+        try:
+            gitutil.run(["rev-parse", "--verify", "-q",
+                         "refs/remotes/%s^{commit}" % ref], cwd=str(root))
+        except gitutil.GitError:
+            continue
+        try:
+            gitutil.run(["fetch", "-q", other, branch], cwd=str(root))
+        except gitutil.GitError:
+            continue
+        try:
+            behind = int(gitutil.run(
+                ["rev-list", "--count", "%s..%s" % (base, ref)],
+                cwd=str(root)).strip())
+        except (gitutil.GitError, TypeError, ValueError):
+            continue
+        if behind > 0:
+            print(
+                "radarhound: %s is %d commits behind %s, so the range "
+                "would take in changes already merged there; pass --base "
+                "%s, or --no-fetch to review against %s as it is"
+                % (base, behind, ref, ref, base),
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
 
 
 def _latest_state_error(key):
@@ -1711,6 +1757,13 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         if mr is not None:
             (mr_number, mr_data, diff_refs, base_sha, head_sha,
              mr_branch, client) = _fetch_gitlab_mr(cfg, mr, client)
+            from . import gitlab as _gitlab_fetch_mod
+
+            # After a push the new head is often not here yet; fetch it,
+            # as --pr does, instead of stopping.
+            _gitlab_fetch_mod.ensure_mr_commits(
+                root, getattr(cfg, "gitlab_project", "") or "", mr_number,
+                base_sha, head_sha, fetch=not (no_fetch or dry_run))
         _check_head_present(root, head_sha)
         if _scope_choice_str == "mr":
             _mr_full = True
