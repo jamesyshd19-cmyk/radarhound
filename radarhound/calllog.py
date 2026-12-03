@@ -25,6 +25,7 @@ def record(
     pass_name,
     stage=None,
     usage=None,
+    parsed=None,
 ):
     """Append one JSON line for an engine call. Returns the entry dict.
 
@@ -33,7 +34,8 @@ def record(
     be absent); when a dict, the present keys are stored as
     ``in_tokens``, ``out_tokens``, ``cache_read_tokens``,
     ``cache_write_tokens``, ``cost_usd``. With None the entry keys are
-    exactly today's.
+    exactly today's. ``parsed`` (when not None) says whether the answer
+    could be read; an answer that exited 0 with text can still be unusable.
     """
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -50,6 +52,8 @@ def record(
     }
     if stage is not None:
         entry["stage"] = stage
+    if parsed is not None:
+        entry["parsed"] = bool(parsed)
     if isinstance(usage, dict):
         if "input" in usage:
             entry["in_tokens"] = usage["input"]

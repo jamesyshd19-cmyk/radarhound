@@ -1337,6 +1337,9 @@ def _stage_engines(calls_file, review_id, stage):
             if "answer_chars" in entry and not int(
                     entry.get("answer_chars") or 0):
                 failed = True
+            # An answer that could not be read was not used either.
+            if entry.get("parsed") is False:
+                failed = True
         except (TypeError, ValueError):
             failed = True
         name = str(entry.get("engine") or "")
@@ -2249,6 +2252,12 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             budget, calls_file, review_id, raw_dir=raw_dir,
         )
         calls.extend(group_calls)
+        try:
+            findings_mod.record_groups(
+                root / ".radarhound" / "findings.jsonl", folded["findings"])
+        except Exception as exc:
+            print("radarhound: could not store the finding groups (%s); "
+                  "give each finding its own verdict" % exc, file=sys.stderr)
         if _pre_existing_on:
             append_pre_existing_md(
                 root, review_id, _pre_range, folded["findings"], snap)

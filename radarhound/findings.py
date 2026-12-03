@@ -254,6 +254,43 @@ def save_store(path, store):
     os.replace(tmp, store_path)
 
 
+def record_groups(store_path, findings):
+    """Store each group's other members on its head (``group_members``).
+
+    The group pass runs after ``apply_review``; this keeps its result in
+    the store so that one verdict on the head covers the whole group.
+    Returns the number of groups stored.
+    """
+    groups = {}
+    for finding in findings or []:
+        if (isinstance(finding, dict) and "group" in finding
+                and finding.get("fp")):
+            groups.setdefault(finding["group"], []).append(finding)
+    store = load_store(store_path)
+    changed = False
+    stored = 0
+    for members in groups.values():
+        heads = [item for item in members if item.get("group_head")]
+        if not heads:
+            continue
+        head_fp = heads[0]["fp"]
+        record = store.get(head_fp)
+        if record is None:
+            continue
+        others = [item["fp"] for item in members
+                  if item["fp"] != head_fp and item["fp"] in store]
+        if others:
+            record["group_members"] = others
+            stored += 1
+            changed = True
+        elif "group_members" in record:
+            del record["group_members"]
+            changed = True
+    if changed:
+        save_store(store_path, store)
+    return stored
+
+
 def snapshot_lines(snapshot_dir, file_path):
     """Stripped lines of a snapshot file ([] when unreadable)."""
     try:

@@ -134,6 +134,9 @@ class StageEnginesTest(unittest.TestCase):
             {"review_id": "r1", "stage": "ask", "engine": "opus", "rc": 0,
              "answer_chars": 120},
             {"review_id": "r2", "stage": "ask", "engine": "other", "rc": 0},
+            # Exit code 0 with text that could not be read is not used.
+            {"review_id": "r1", "stage": "ask", "engine": "garbled", "rc": 0,
+             "answer_chars": 50, "parsed": False},
         ]
         calls.write_text(
             "".join(json.dumps(row) + "\n" for row in rows) + "not json\n",

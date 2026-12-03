@@ -1328,12 +1328,29 @@ def render_markdown(payload, chunks, scope):
     _shown_for_verdicts = [
         item for item in _shown_for_verdicts if isinstance(item, dict)]
     if _shown_for_verdicts:
+        # One line per group: the verdict on the head covers its members.
+        _group_sizes = {}
+        _headed = set()
         for finding in _shown_for_verdicts:
+            if "group" in finding:
+                _group_sizes[finding["group"]] = (
+                    _group_sizes.get(finding["group"], 0) + 1)
+                if finding.get("group_head"):
+                    _headed.add(finding["group"])
+        for finding in _shown_for_verdicts:
+            _grouped = ("group" in finding
+                        and finding.get("group") in _headed)
+            if _grouped and not finding.get("group_head"):
+                continue
+            _similar = (_group_sizes.get(finding.get("group"), 1) - 1
+                        if _grouped else 0)
             lines.append(
                 "rh feedback %s accept|decline|fixed "
-                "--reason \"...\"   # %s" % (
+                "--reason \"...\"   # %s%s" % (
                     finding.get("fp", ""),
                     finding.get("title", ""),
+                    (" (covers %d similar)" % _similar) if _similar > 0
+                    else "",
                 ))
     else:
         lines.append("(none)")

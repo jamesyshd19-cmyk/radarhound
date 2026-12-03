@@ -480,12 +480,17 @@ def _main_feedback(args, memory_dir=None):
         )
         return 2
     try:
-        feedback_mod.record_feedback(
+        item = feedback_mod.record_feedback(
             root, args.fp, args.verb, args.reason or "",
             memory_dir=memory_dir)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    print("recorded %s for %s" % (args.verb, args.fp))
+    covered = len((item or {}).get("group_members") or [])
+    if covered:
+        print("recorded %s for %s and the %d similar finding%s in its group"
+              % (args.verb, args.fp, covered, "" if covered == 1 else "s"))
+    else:
+        print("recorded %s for %s" % (args.verb, args.fp))
     return 0
 
 

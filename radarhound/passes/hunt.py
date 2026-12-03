@@ -870,6 +870,20 @@ def run_hunt(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                 rc = getattr(result, "rc", 0)
                 answer = getattr(result, "text", "") or ""
                 _call_tools = "none" if stage == "ask" else "readonly"
+                # Whether an ask answer can be read: the call log then
+                # names only the engines whose answers were used.
+                _parsed = None
+                if stage == "ask" and answer.strip():
+                    try:
+                        from . import questions as _log_questions_mod
+
+                        _parsed = bool(
+                            _log_questions_mod.parse_questions(
+                                answer, {item.path for item in scope.files},
+                                ask_cap_by_chunk[number])
+                            or _has_done(answer))
+                    except Exception:
+                        _parsed = None
                 calllog_mod.record(
                     calls_file,
                     engine=use_name,
@@ -884,6 +898,7 @@ def run_hunt(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                     pass_name="hunt",
                     stage=stage,
                     usage=getattr(result, "usage", None),
+                    parsed=_parsed,
                 )
                 try:
                     budget.note_outcome(rc, len(answer))

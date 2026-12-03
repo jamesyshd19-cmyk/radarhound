@@ -53,8 +53,10 @@ Ask the user which findings are real. For each verdict they give, run:
 
     {rh} feedback <fingerprint> accept|decline|fixed --reason "<their words>"
 
-The fingerprints are in the report's "Record your verdicts" section. Record
-only the verdicts the user gave; never decide one for them. Declined findings
+The fingerprints are in the report's "Record your verdicts" section. A line
+that says "covers N similar" is one problem found N+1 times: one verdict on
+it covers them all. Record only the verdicts the user gave; never decide one
+for them. Declined findings
 are not raised again, and the verdicts become lessons for later reviews.
 
 ## 4. Fix and review again

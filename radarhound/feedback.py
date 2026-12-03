@@ -137,6 +137,22 @@ def apply_verdict(root, fp, verb, reason="", source=None,
         history = []
         record["history"] = history
     history.append({"review": "feedback", "event": status})
+    # A group is one problem: the verdict on its head covers the other
+    # members. They get the status only; the feedback item and the lesson
+    # counts are recorded once, for the head.
+    covered = []
+    for member_fp in record.get("group_members") or []:
+        member = store.get(member_fp)
+        if member_fp == fp or not isinstance(member, dict):
+            continue
+        member["status"] = status
+        member_history = member.get("history")
+        if not isinstance(member_history, list):
+            member_history = []
+            member["history"] = member_history
+        member_history.append(
+            {"review": "feedback", "event": status, "group_head": fp})
+        covered.append(member_fp)
     findings_mod.save_store(store_path, store)
     lesson_ids = sorted(set(record.get("lessons") or []))
     item = {
@@ -152,6 +168,8 @@ def apply_verdict(root, fp, verb, reason="", source=None,
         "lessons": lesson_ids,
         "distilled": False,
     }
+    if covered:
+        item["group_members"] = covered
     append_feedback(root, item, memory_dir)
     if lesson_ids:
         field = "declined" if kind == "declined" else "accepted"

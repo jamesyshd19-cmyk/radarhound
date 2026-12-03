@@ -18,7 +18,17 @@ change behaviour.
   lines above (#33).
 - `rh setup` checks every engine the project's config names, not only
   `claude` and `claude-opus`, and `rh config set` of an engine key says when
-  that engine has not passed `rh canary` yet (#33).
+  that engine has not passed `rh canary` yet (#33). Setup is not ready when
+  the verify engine or every hunt engine failed; an ask, triage or
+  classifier engine that failed only gets a warning, since those fall back.
+- One problem found several times is one group, and it now takes one
+  verdict: the "Record your verdicts" list shows the group once ("covers N
+  similar"), and `rh feedback` on it records the verdict for every member.
+  The lessons and the statistics count it once (#34).
+- The report header's `ask=` names only engines whose answers could be
+  read. `calls.jsonl` records `"parsed": false` for an ask answer that
+  exited 0 with text but held no questions; before, that engine was listed
+  as one that answered (#28).
 - The comment posted by `--post` carries the report's `Engine note:` lines.
 - `rh canary` (and `rh setup`) no longer stop with a traceback when one
   engine cannot start, for example one that is not installed. That engine
