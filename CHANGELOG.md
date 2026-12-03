@@ -23,7 +23,8 @@ change behaviour.
   classifier engine that failed only gets a warning, since those fall back.
 - One problem found several times is one group, and it now takes one
   verdict: the "Record your verdicts" list shows the group once ("covers N
-  similar"), and `rh feedback` on it records the verdict for every member.
+  similar"), and `rh feedback` on it records the verdict for the members
+  that report grouped with it, except those with a verdict of their own.
   The lessons and the statistics count it once (#34).
 - The report header's `ask=` names only engines whose answers could be
   read. `calls.jsonl` records `"parsed": false` for an ask answer that

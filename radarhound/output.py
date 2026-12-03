@@ -1332,7 +1332,7 @@ def render_markdown(payload, chunks, scope):
         _group_sizes = {}
         _headed = set()
         for finding in _shown_for_verdicts:
-            if "group" in finding:
+            if "group" in finding and not finding.get("verdict_alone"):
                 _group_sizes[finding["group"]] = (
                     _group_sizes.get(finding["group"], 0) + 1)
                 if finding.get("group_head"):

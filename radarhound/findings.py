@@ -254,11 +254,15 @@ def save_store(path, store):
     os.replace(tmp, store_path)
 
 
-def record_groups(store_path, findings):
-    """Store each group's other members on its head (``group_members``).
+def record_groups(store_path, findings, review_id):
+    """Store each group's other members on its head.
 
     The group pass runs after ``apply_review``; this keeps its result in
-    the store so that one verdict on the head covers the whole group.
+    the store so that one verdict on the head covers the group its report
+    showed. ``group_members`` is ``{"review": review_id, "members": [...]}``;
+    a verdict uses it only while the head's ``last_review`` is still that
+    review, so a later review that did not group the head (the group pass
+    was off or failed, or the head joined another group) ends it.
     Returns the number of groups stored.
     """
     groups = {}
@@ -267,7 +271,6 @@ def record_groups(store_path, findings):
                 and finding.get("fp")):
             groups.setdefault(finding["group"], []).append(finding)
     store = load_store(store_path)
-    changed = False
     stored = 0
     for members in groups.values():
         heads = [item for item in members if item.get("group_head")]
@@ -280,15 +283,27 @@ def record_groups(store_path, findings):
         others = [item["fp"] for item in members
                   if item["fp"] != head_fp and item["fp"] in store]
         if others:
-            record["group_members"] = others
+            record["group_members"] = {"review": review_id,
+                                       "members": others}
             stored += 1
-            changed = True
-        elif "group_members" in record:
-            del record["group_members"]
-            changed = True
-    if changed:
+        else:
+            record.pop("group_members", None)
+    if groups:
         save_store(store_path, store)
     return stored
+
+
+def current_group_members(record):
+    """The members a verdict on ``record`` covers ([] when none).
+
+    Only the group the head's latest review showed counts.
+    """
+    group = (record or {}).get("group_members")
+    if not isinstance(group, dict):
+        return []
+    if group.get("review") != record.get("last_review"):
+        return []
+    return [fp for fp in group.get("members") or [] if isinstance(fp, str)]
 
 
 def snapshot_lines(snapshot_dir, file_path):

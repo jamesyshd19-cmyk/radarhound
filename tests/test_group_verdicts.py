@@ -14,7 +14,7 @@ from tests.test_backlog_tracked import _finding, _payload
 def _record(fp, title):
     return {"fp": fp, "file": "a.py", "title": title, "body": "b",
             "severity": "Major", "status": "open", "history": [],
-            "lessons": []}
+            "lessons": [], "last_review": "r1"}
 
 
 class GroupVerdictTest(unittest.TestCase):
@@ -31,7 +31,7 @@ class GroupVerdictTest(unittest.TestCase):
             {"fp": "alone", "group": 2, "group_head": True},
         ]
         self.assertEqual(
-            findings_mod.record_groups(self.store_path, shown), 1)
+            findings_mod.record_groups(self.store_path, shown, "r1"), 1)
 
     def test_a_verdict_on_the_head_covers_the_group_once(self):
         item = feedback_mod.apply_verdict(
@@ -57,10 +57,34 @@ class GroupVerdictTest(unittest.TestCase):
     def test_a_later_review_that_splits_the_group_drops_the_members(self):
         findings_mod.record_groups(self.store_path, [
             {"fp": "head", "group": 1, "group_head": True},
-            {"fp": "m1", "group": 2, "group_head": True}])
+            {"fp": "m1", "group": 2, "group_head": True}], "r2")
         store = findings_mod.load_store(self.store_path)
         self.assertNotIn("group_members", store["head"])
 
+
+    def _later_review_without_grouping(self):
+        # The head is raised again by review r2, whose group pass did not
+        # run, so its report lists the head alone.
+        store = findings_mod.load_store(self.store_path)
+        store["head"]["last_review"] = "r2"
+        findings_mod.save_store(self.store_path, store)
+        findings_mod.record_groups(self.store_path, [{"fp": "head"}], "r2")
+
+    def test_a_group_from_an_earlier_review_is_not_used(self):
+        self._later_review_without_grouping()
+        item = feedback_mod.apply_verdict(self.root, "head", "decline")
+        store = findings_mod.load_store(self.store_path)
+        self.assertNotIn("group_members", item)
+        self.assertEqual(store["m1"]["status"], "open")
+        self.assertEqual(store["m2"]["status"], "open")
+
+    def test_a_member_with_its_own_verdict_keeps_it(self):
+        feedback_mod.apply_verdict(self.root, "m1", "decline")
+        item = feedback_mod.apply_verdict(self.root, "head", "fixed")
+        store = findings_mod.load_store(self.store_path)
+        self.assertEqual(item["group_members"], ["m2"])
+        self.assertEqual(store["m1"]["status"], "declined")
+        self.assertEqual(store["m2"]["status"], "fixed")
 
 class VerdictListTest(unittest.TestCase):
     def test_one_line_per_group(self):
@@ -85,6 +109,17 @@ class VerdictListTest(unittest.TestCase):
         _payload_obj, md = _payload([twin])
         self.assertIn("rh feedback bbb", md.split("## Record your verdicts")[1])
 
+
+    def test_every_line_is_shown_when_the_groups_were_not_stored(self):
+        head = _finding(title="Dialog measures the uncropped box")
+        head.update(fp="aaa", group=1, group_head=True, verdict_alone=True)
+        twin = _finding(title="Same, in the export", line=8)
+        twin.update(fp="bbb", group=1, group_head=False, verdict_alone=True)
+        _payload_obj, md = _payload([head, twin])
+        section = md.split("## Record your verdicts", 1)[1]
+        self.assertIn("rh feedback aaa", section)
+        self.assertIn("rh feedback bbb", section)
+        self.assertNotIn("covers", section)
 
 if __name__ == "__main__":
     unittest.main()

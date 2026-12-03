@@ -2254,10 +2254,15 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         calls.extend(group_calls)
         try:
             findings_mod.record_groups(
-                root / ".radarhound" / "findings.jsonl", folded["findings"])
+                root / ".radarhound" / "findings.jsonl", folded["findings"],
+                review_id)
         except Exception as exc:
             print("radarhound: could not store the finding groups (%s); "
                   "give each finding its own verdict" % exc, file=sys.stderr)
+            # The report then lists every finding for a verdict.
+            for _item in folded["findings"]:
+                if isinstance(_item, dict):
+                    _item["verdict_alone"] = True
         if _pre_existing_on:
             append_pre_existing_md(
                 root, review_id, _pre_range, folded["findings"], snap)
