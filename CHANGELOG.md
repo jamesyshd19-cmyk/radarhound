@@ -6,6 +6,14 @@ change behaviour.
 
 ## Unreleased
 
+### Added
+
+- Every release gets a page under GitHub Releases, with this changelog's
+  section for that version as its notes. The release workflow creates it
+  after PyPI and npm, and stops before publishing anything if the changelog
+  has no section for the version. Releases 0.1.0 to 0.1.3 got their pages
+  afterwards.
+
 ### Fixed
 
 - Reviews that run at the same time could still fail with `failed to read

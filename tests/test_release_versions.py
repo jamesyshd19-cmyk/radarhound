@@ -26,6 +26,29 @@ class ReleaseVersionsTest(unittest.TestCase):
                       "add a CHANGELOG.md entry for %s before releasing" % version)
         self.assertIn("\n[%s]: " % version, text)
 
+    def test_release_notes_are_the_changelog_section(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "release_notes", ROOT / "scripts" / "release_notes.py")
+        notes_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(notes_mod)
+        text = (
+            "# Changelog\n\n## Unreleased\n\n- next\n\n"
+            "## [0.2.0] - 2026-01-02\n\n### Fixed\n\n- b\n  [x](y) wrapped\n\n"
+            "## [0.1.0] - 2026-01-01\n\n- first\n\n"
+            "[0.2.0]: https://example.com/a\n[0.1.0]: https://example.com/b\n")
+        self.assertEqual(notes_mod.section(text, "v0.2.0"),
+                         "### Fixed\n\n- b\n  [x](y) wrapped\n")
+        self.assertEqual(notes_mod.section(text, "0.1.0"), "- first\n")
+        self.assertIsNone(notes_mod.section(text, "0.3.0"))
+        # The real changelog has notes for the current version.
+        real = notes_mod.section(
+            (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+            radarhound.__version__)
+        self.assertTrue(real and real.strip())
+        self.assertNotIn("## [", real)
+
     def test_npm_launcher_names_both_commands(self):
         npm = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
         with open(ROOT / "pyproject.toml", "rb") as handle:
