@@ -36,7 +36,11 @@ class Snapshot:
         self._tmpdir = Path(
             os.path.realpath(tempfile.mkdtemp(prefix="rh-snap-")))
         try:
-            self._worktree = self._tmpdir / "wt"
+            # git registers a worktree under its folder name
+            # (.git/worktrees/<name>). One shared name makes snapshots
+            # opened at the same time race for it, so each gets its own.
+            self._worktree = self._tmpdir / (
+                "wt-" + self._tmpdir.name[len("rh-snap-"):])
             if self.uncommitted:
                 commit = self._commit_uncommitted()
             else:

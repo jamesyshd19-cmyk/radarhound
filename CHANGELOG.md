@@ -6,6 +6,12 @@ change behaviour.
 
 ## Unreleased
 
+### Fixed
+
+- Reviews that run at the same time no longer share one git worktree name.
+  Before, one of them could fail with `failed to read
+  .git/worktrees/wt/commondir`.
+
 ### Changed
 
 - `ROADMAP.md` now gives the four planned releases and links to their
