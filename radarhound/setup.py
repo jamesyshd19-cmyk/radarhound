@@ -265,14 +265,23 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
         failed = [name for name, entry in results.items()
                   if not (entry.get("find") and entry.get("write_blocked")
                           and entry.get("shell_blocked"))]
-        if failed:
+        passed = [name for name in engine_names if name not in failed]
+        if any(name in REVIEW_ENGINES for name in failed):
             blocked = True
             out.bad("Engine check failed for %s:" % ", ".join(failed))
             out.line(log.getvalue().rstrip())
-            out.line("  Fix the engine (is claude signed in?), then run rh setup again.")
+            out.line("  Fix the engine (is it installed and signed in?), "
+                     "then run rh setup again.")
         else:
             out.ok("Engines checked: %s can read, cannot write, cannot run a shell"
-                   % (", ".join(engine_names[:-1]) + " and " + engine_names[-1]))
+                   % (", ".join(passed[:-1]) + " and " + passed[-1]))
+            if failed:
+                # Another engine the config names: reviews skip it or
+                # fall back, so setup goes on.
+                out.bad("Engine check failed for %s, which the config names; "
+                        "reviews use another engine until it passes. Fix it, "
+                        "then run: rh canary %s"
+                        % (", ".join(failed), " ".join(failed)))
             profile_ready = True
 
     if profile_ready:

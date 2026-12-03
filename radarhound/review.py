@@ -505,8 +505,8 @@ def _resolve_classifier_engine(cfg, entries, injected=None, notes=None):
             return other
     _engine_fallback(
         notes, "classifier_engine '%s' not usable (%s); no other engine "
-        "passed its canary, so every changed file was reviewed, docs "
-        "included" % (name, message))
+        "passed its canary, so no doc or change was skipped on the "
+        "classifier's advice" % (name, message))
     return None
 
 
@@ -2738,8 +2738,22 @@ def run_eval_review(repo, base_sha, head_sha, cfg, engines=None,
         incremental=False,
     )
     calls_file = Path(root) / ".radarhound" / "calls.jsonl"
+    # Engine notes, as in a review: which step ran on another engine.
+    _eval_notes = []
+    _eval_classifier_memo = []
+
+    def _eval_classifier():
+        if not _eval_classifier_memo:
+            from . import canary as _eval_canary_mod
+
+            _eval_classifier_memo.append(_resolve_classifier_engine(
+                cfg, _eval_canary_mod.read_canary(root), engines,
+                notes=_eval_notes))
+        return _eval_classifier_memo[0]
+
     eval_verdicts = _classify_changed_docs(
-        root, scope, cfg, engines, calls_file, review_id)
+        root, scope, cfg, engines, calls_file, review_id,
+        classifier=_eval_classifier)
     decision = router_mod.decide(scope, cfg, eval_verdicts)
     decision = Decision_review(decision, True, decision.reason)
 
@@ -2781,8 +2795,10 @@ def run_eval_review(repo, base_sha, head_sha, cfg, engines=None,
         _pre_eval_on = True
     if _ask_eval_mode == "questions":
         ask_eval_name, ask_eval_engine = _resolve_ask_engine(
-            cfg, entries, engines, hunt_name, hunt_engine)
-        triage_eval_pair = _resolve_triage_engine(cfg, entries, engines)
+            cfg, entries, engines, hunt_name, hunt_engine,
+            notes=_eval_notes)
+        triage_eval_pair = _resolve_triage_engine(
+            cfg, entries, engines, notes=_eval_notes)
         try:
             _sibling_eval_step_on = bool(
                 getattr(cfg, "sibling_step", True)) and _pre_eval_on
@@ -2941,6 +2957,8 @@ def run_eval_review(repo, base_sha, head_sha, cfg, engines=None,
         history_dropped=history_dropped,
         **_budget_payload_kwargs(cfg),
     )
+    if _eval_notes:
+        payload["engine_notes"] = list(_eval_notes)
     try:
         _eval_summary = output_mod.incomplete_summary(payload)
     except Exception:

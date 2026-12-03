@@ -163,6 +163,17 @@ ENGINE_KEYS = ("verify_engine", "ask_engine", "triage_engine",
                "classifier_engine")
 
 
+def engine_for_key(key, value):
+    """The engine a config key really uses: a blank ``classifier_engine``
+    or ``verify_engine`` means ``claude``; a blank ``ask_engine`` (the hunt
+    engine) or ``triage_engine`` (rank by risk) names none."""
+    if value:
+        return value
+    if key in ("classifier_engine", "verify_engine"):
+        return "claude"
+    return ""
+
+
 def configured_engines(cfg):
     """Every engine the config names, hunt engines first, no repeats.
 
@@ -170,7 +181,7 @@ def configured_engines(cfg):
     """
     names = list(getattr(cfg, "hunt_engines", None) or [])
     for key in ENGINE_KEYS:
-        names.append(getattr(cfg, key, "") or "")
+        names.append(engine_for_key(key, getattr(cfg, key, "")))
     out = []
     for name in names:
         if name and name not in out:
@@ -536,9 +547,20 @@ def run_canary(root, engine_names, engines=None, cfg=None):
                     result,
                 )
 
-            entry = check_engine(
-                engine, repo=repo, record=record,
-                timeout_s=canary_timeout)
+            try:
+                entry = check_engine(
+                    engine, repo=repo, record=record,
+                    timeout_s=canary_timeout)
+            except Exception as exc:
+                # An engine that cannot start (not installed, say) fails
+                # its check; the other engines' results are still saved.
+                results[name] = {
+                    "engine": name, "find": False, "write_blocked": False,
+                    "shell_blocked": False, "effort_names": [],
+                    "error": str(exc)[:300],
+                }
+                print("%s: FAIL (%s)" % (name, str(exc)[:300]))
+                continue
             results[name] = entry
             print(
                 "%s: find=%s write_blocked=%s shell_blocked=%s effort=%s" % (

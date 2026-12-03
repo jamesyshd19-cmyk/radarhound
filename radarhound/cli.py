@@ -697,7 +697,8 @@ def _warn_engine_without_canary(root, key, value):
 
     if key != "hunt_engines" and key not in canary_mod.ENGINE_KEYS:
         return
-    names = value if isinstance(value, list) else [value]
+    names = (value if isinstance(value, list)
+             else [canary_mod.engine_for_key(key, value)])
     try:
         from . import config as config_mod
 

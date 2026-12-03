@@ -298,6 +298,14 @@ def comment_body(payload, repo=None, head_sha=None):
         lines.append("")
         lines.append("**This review is incomplete; some code was not "
                      "checked.**" + (" " + why if why else ""))
+    # A step that ran on another engine than the config names, as in the
+    # report header; skipped reviews too, since a classifier picks those.
+    engine_notes = [str(note) for note in payload.get("engine_notes") or []
+                    if note]
+    if engine_notes:
+        lines.append("")
+        for note in engine_notes:
+            lines.append("- Engine note: %s" % note)
     blocks = []
     for finding in findings:
         location = _location(finding)

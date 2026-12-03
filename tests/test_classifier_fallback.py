@@ -54,7 +54,8 @@ class ResolveClassifierTest(unittest.TestCase):
             name = review_mod._resolve_classifier_engine(
                 _cfg(), {}, self.injected, notes)
         self.assertIsNone(name)
-        self.assertIn("every changed file was reviewed", notes[0])
+        self.assertIn("no doc or change was skipped on the classifier's "
+                      "advice", notes[0])
 
     def test_docs_classifier_without_engine_fails_open(self):
         verdicts = {}
@@ -140,6 +141,66 @@ class ReviewWithoutClassifierCanaryTest(unittest.TestCase):
                             for line in tail), tail)
         report = Path(info["md"]).read_text(encoding="utf-8")
         self.assertIn("Engine note: classifier_engine 'claude'", report)
+
+
+class CanaryKeepsGoingTest(unittest.TestCase):
+    def test_an_engine_that_cannot_start_fails_and_the_rest_are_saved(self):
+        import tempfile
+
+        root = Path(tempfile.mkdtemp(prefix="rh-test-canary-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        good = {"engine": "good", "find": True, "write_blocked": True,
+                "shell_blocked": True, "effort_names": []}
+
+        def _check(engine, **kwargs):
+            if engine == "bad-engine":
+                raise RuntimeError("codex: not found on PATH")
+            return dict(good)
+
+        with mock.patch.object(canary_mod, "check_engine", _check),                 redirect_stdout(io.StringIO()) as out:
+            results = canary_mod.run_canary(
+                root, ["bad", "good"],
+                engines={"bad": "bad-engine", "good": "good-engine"},
+                cfg=SimpleNamespace(canary_timeout_s=5))
+        self.assertFalse(results["bad"]["find"])
+        self.assertIn("not found", results["bad"]["error"])
+        self.assertIn("bad: FAIL (codex: not found on PATH)", out.getvalue())
+        saved = canary_mod.read_canary(root)
+        self.assertTrue(saved["good"]["find"])
+        self.assertIn("bad", saved)
+
+    def test_a_blank_classifier_engine_means_claude(self):
+        cfg = SimpleNamespace(hunt_engines=["codex"], verify_engine="codex",
+                              ask_engine="", triage_engine="",
+                              classifier_engine="")
+        self.assertEqual(canary_mod.configured_engines(cfg),
+                         ["codex", "claude"])
+        from radarhound.cli import _warn_engine_without_canary
+
+        err = io.StringIO()
+        with mock.patch.object(canary_mod, "read_canary", return_value={}),                 mock.patch("radarhound.config.load",
+                           return_value=SimpleNamespace(engines={})),                 redirect_stderr(err):
+            _warn_engine_without_canary(Path("."), "classifier_engine", "")
+            _warn_engine_without_canary(Path("."), "triage_engine", "")
+        self.assertEqual(err.getvalue().count("rh canary"), 1)
+        self.assertIn("rh canary claude", err.getvalue())
+
+
+class PostedCommentNotesTest(unittest.TestCase):
+    def test_engine_notes_are_in_the_posted_comment(self):
+        from radarhound import github as github_mod
+
+        note = ("classifier_engine 'claude' not usable (missing entry); "
+                "classifying on fake")
+        for status in ("reviewed", "skipped"):
+            body = github_mod.comment_body(
+                {"id": "r1", "range": "a..b", "status": status,
+                 "findings": [], "engine_notes": [note],
+                 "decision": {"reason": "skipped: docs only"}})
+            self.assertIn("- Engine note: " + note, body)
+        body = github_mod.comment_body(
+            {"id": "r1", "range": "a..b", "findings": []})
+        self.assertNotIn("Engine note", body)
 
 
 if __name__ == "__main__":

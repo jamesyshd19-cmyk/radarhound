@@ -11,7 +11,7 @@ change behaviour.
 - A `classifier_engine` without a passing `rh canary` entry no longer ends
   the review at once. The classifier runs on the first hunt engine that
   passed its canary, and an `Engine note:` line says so; when none passed,
-  every changed file is reviewed, docs included (#24).
+  nothing is skipped on the classifier's advice (#24).
 - When a step runs on another engine than the config names (for example an
   `ask_engine` that never passed `rh canary`), the note is said again as the
   review ends, next to the result, not only in the report header and many
@@ -19,6 +19,10 @@ change behaviour.
 - `rh setup` checks every engine the project's config names, not only
   `claude` and `claude-opus`, and `rh config set` of an engine key says when
   that engine has not passed `rh canary` yet (#33).
+- The comment posted by `--post` carries the report's `Engine note:` lines.
+- `rh canary` (and `rh setup`) no longer stop with a traceback when one
+  engine cannot start, for example one that is not installed. That engine
+  fails its check, and the results of the others are saved.
 
 ### Changed
 
