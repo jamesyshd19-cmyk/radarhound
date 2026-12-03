@@ -1771,7 +1771,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             # as --pr does, instead of stopping.
             _gitlab_fetch_mod.ensure_mr_commits(
                 root, getattr(cfg, "gitlab_project", "") or "", mr_number,
-                base_sha, head_sha, fetch=not (no_fetch or dry_run))
+                base_sha, head_sha, fetch=not (no_fetch or dry_run),
+                target_branch=(mr_data or {}).get("target_branch") or "")
         _check_head_present(root, head_sha)
         if _scope_choice_str == "mr":
             _mr_full = True

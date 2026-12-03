@@ -136,7 +136,8 @@ def _fetch_remote(root, project):
     return "origin"
 
 
-def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True):
+def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True,
+                      target_branch=""):
     """Fetch the MR's head (and base) when they are missing locally.
 
     With ``fetch`` off (``--no-fetch``, ``--dry-run``) nothing is
@@ -177,14 +178,23 @@ def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True):
             gitutil.run(["fetch", "--quiet", "--no-tags", remote, base_sha],
                         cwd=str(root))
         except gitutil.GitError as exc:
-            base_error = (str(exc).strip().splitlines() or ["fetch failed"])[0]
+            # git's own words, not the command line.
+            lines = [line.strip() for line in
+                     (getattr(exc, "stderr", "") or str(exc)).splitlines()
+                     if line.strip()]
+            base_error = lines[-1] if lines else "fetch failed"
+            if base_error.startswith("fatal: "):
+                base_error = base_error[len("fatal: "):]
     for sha in wanted:
         if not _has_commit(root, sha):
             if sha == base_sha and base_error:
                 print("radarhound: the base commit %s of MR !%d could not be "
-                      "fetched from %s (%s); fetch the target branch, then "
-                      "run the review again" % (sha, number, remote,
-                                                base_error),
+                      "fetched from %s (%s); run `git fetch %s %s` (with "
+                      "--unshallow in a shallow clone), then the review "
+                      "again; if the target branch was rewritten since the "
+                      "MR was opened, rebase the MR" % (
+                          sha, number, remote, base_error, remote,
+                          target_branch or "<target branch>"),
                       file=sys.stderr)
             else:
                 print("radarhound: commit %s of MR !%d is not on %s; the "

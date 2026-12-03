@@ -118,6 +118,8 @@ class MrFetchTest(unittest.TestCase):
         self.assertIn("the base commit %s of MR !10 could not be fetched"
                       % missing_base, err.getvalue())
         self.assertNotIn("force-push", err.getvalue())
+        self.assertNotIn("--no-tags", err.getvalue())
+        self.assertIn("git fetch gitlab <target branch>", err.getvalue())
 
 class StaleBaseTest(unittest.TestCase):
     """The base is behind the same branch on another remote (#40)."""
