@@ -140,13 +140,18 @@ def apply_verdict(root, fp, verb, reason="", source=None,
     # A group is one problem: the verdict on its head covers the other
     # members its latest report showed. They get the status only; the
     # feedback item and the lesson counts are recorded once, for the head.
-    # A member that already has a verdict of its own keeps it.
+    # A member that already has a verdict of its own keeps it; one whose
+    # status came from an earlier verdict on this head follows the new one.
     covered = []
     for member_fp in findings_mod.current_group_members(record):
         member = store.get(member_fp)
-        if (member_fp == fp or not isinstance(member, dict)
-                or member.get("status", "open") != "open"):
+        if member_fp == fp or not isinstance(member, dict):
             continue
+        if member.get("status", "open") != "open":
+            _events = member.get("history")
+            _last = _events[-1] if isinstance(_events, list) and _events else {}
+            if not (isinstance(_last, dict) and _last.get("group_head") == fp):
+                continue
         member["status"] = status
         member_history = member.get("history")
         if not isinstance(member_history, list):

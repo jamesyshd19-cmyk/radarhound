@@ -86,6 +86,17 @@ class GroupVerdictTest(unittest.TestCase):
         self.assertEqual(store["m1"]["status"], "declined")
         self.assertEqual(store["m2"]["status"], "fixed")
 
+    def test_changing_the_head_verdict_changes_the_members_it_set(self):
+        feedback_mod.apply_verdict(self.root, "m1", "accept")
+        feedback_mod.apply_verdict(self.root, "head", "fixed")
+        item = feedback_mod.apply_verdict(self.root, "head", "decline")
+        store = findings_mod.load_store(self.store_path)
+        self.assertEqual(item["group_members"], ["m2"])
+        self.assertEqual(store["head"]["status"], "declined")
+        self.assertEqual(store["m2"]["status"], "declined")
+        # m1's own verdict still stands.
+        self.assertEqual(store["m1"]["status"], "accepted")
+
 class VerdictListTest(unittest.TestCase):
     def test_one_line_per_group(self):
         head = _finding(title="Dialog measures the uncropped box")
