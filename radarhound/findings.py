@@ -191,9 +191,9 @@ def correct_origins(findings, scope, diff_text_by_file):
         # such as "return None" or "}" left out, unless every cited line is
         # short) were deleted with a file.
         if cited is not None and deleted_lines:
-            texts = [added.get(number, "").strip() for number in cited]
-            texts = [text for text in texts if text]
-            telling = [text for text in texts if len(text) >= 12] or texts
+            lines = [added.get(number, "").strip() for number in cited]
+            lines = [text for text in lines if text]
+            telling = [text for text in lines if len(text) >= 12] or lines
             carried = sum(1 for text in telling if text in deleted_lines)
             if telling and carried * 2 > len(telling):
                 continue

@@ -159,6 +159,24 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertEqual(short["origin"], "pre-existing")
         self.assertEqual(half["origin"], "introduced")
 
+    def test_the_carried_over_check_does_not_break_later_findings(self):
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="new.py", status="A", old_path=None),
+            SimpleNamespace(path="old.py", status="D", old_path=None),
+            SimpleNamespace(path="a.py", status="M", old_path=None),
+        ])
+        diffs = {"new.py": "@@ -0,0 +1,4 @@\n+fresh_one()\n+fresh_two()\n"
+                           "+fresh_three()\n+fresh_four()\n",
+                 "old.py": "@@ -1,1 +0,0 @@\n-gone_for_good()\n",
+                 "a.py": DIFF}
+        first = {"file": "new.py", "line_start": 1, "line_end": 1,
+                 "origin": "pre-existing"}
+        second = {"file": "a.py", "line_start": 2, "line_end": 3,
+                  "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [first, second], scope, diffs), 2)
+        self.assertEqual(second["origin"], "introduced")
+
     def test_a_huge_line_range_is_not_expanded(self):
         finding = {"file": "a.py", "line_start": 5, "line_end": 10 ** 9,
                    "origin": "pre-existing"}
