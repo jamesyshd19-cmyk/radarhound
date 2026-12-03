@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## [0.1.5] - 2026-12-03
+
 ### Fixed
 
 - A `classifier_engine` without a passing `rh canary` entry no longer ends
@@ -165,6 +167,7 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.5]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.1...v0.1.2

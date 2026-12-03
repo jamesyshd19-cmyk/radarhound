@@ -1,3 +1,3 @@
 """Radarhound: a learning code reviewer (B1a core)."""
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
