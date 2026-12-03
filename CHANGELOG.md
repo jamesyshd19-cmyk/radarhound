@@ -11,6 +11,9 @@ change behaviour.
 - Reviews that run at the same time no longer share one git worktree name.
   Before, one of them could fail with `failed to read
   .git/worktrees/wt/commondir`.
+- An incomplete review whose ask step failed no longer says "2 of 0
+  questions not answered". It says the ask step failed and on how many
+  chunks. An ask step that never ran (budget) now gets a warning line too.
 - `rh review --pr N --post` on a pull request with nothing to review (docs
   only, for example) now posts a short comment that says so. Before, it
   posted nothing and did not say why.

@@ -286,6 +286,55 @@ class IncompleteWarningTest(unittest.TestCase):
             "This is not a clean result.",
         )
 
+    def test_failed_ask_step_is_not_counted_as_questions(self):
+        # Two ask calls failed, so no question exists: never "2 of 0
+        # questions not answered".
+        payload, chunks, scope = _payload(
+            status="incomplete", hunt_mode="questions",
+            hunt_failures=[{"chunk": 1}, {"chunk": 2}],
+            probe_failures=[], probe_skipped=[], questions=[], chunks=None,
+        )
+        payload["chunks"] = [{"files": ["a.py"], "diff_lines": 1}] * 2
+        self.assertEqual(
+            output_mod.incomplete_warning(payload),
+            "> INCOMPLETE REVIEW: the ask step failed on 2 of 2 chunks, so "
+            "no questions were written for them (engine failures). "
+            "This is not a clean result.",
+        )
+        self.assertNotIn("of 0 questions",
+                         output_mod.render_markdown(payload, chunks, scope))
+
+    def test_failed_ask_step_and_unanswered_questions(self):
+        payload, _chunks, _scope = _payload(
+            status="incomplete", hunt_mode="questions",
+            hunt_failures=[{"chunk": 3}], hunt_skipped=[],
+            probe_failures=[{"question": 1}], probe_skipped=[2],
+            questions=[{"kept": True} for _ in range(5)], chunks=None,
+        )
+        payload["chunks"] = [{"files": ["a.py"], "diff_lines": 1}] * 3
+        self.assertEqual(
+            output_mod.incomplete_warning(payload),
+            "> INCOMPLETE REVIEW: the ask step failed on 1 of 3 chunks, so "
+            "no questions were written for it; 2 of 5 questions not answered "
+            "(engine failures). This is not a clean result.",
+        )
+
+    def test_ask_step_that_never_ran_is_named(self):
+        # Skipped ask calls (budget) used to give no warning line at all.
+        payload, _chunks, _scope = _payload(
+            status="incomplete", hunt_mode="questions",
+            hunt_failures=[], hunt_skipped=[2],
+            probe_failures=[], probe_skipped=[], questions=[], chunks=None,
+            budget_hit="max_minutes reached (30)",
+        )
+        payload["chunks"] = [{"files": ["a.py"], "diff_lines": 1}] * 2
+        self.assertEqual(
+            output_mod.incomplete_warning(payload),
+            "> INCOMPLETE REVIEW: the ask step failed on 1 of 2 chunks, so "
+            "no questions were written for it (max_minutes reached (30)). "
+            "This is not a clean result.",
+        )
+
     def test_warning_agrees_with_report_line(self):
         payload, chunks, _scope = self._questions_payload()
         self.assertEqual(

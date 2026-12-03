@@ -419,6 +419,23 @@ def incomplete_summary(record):
     return (hfail + hskip, total, "hunt chunks", reason, verify_failed)
 
 
+def _count(record, key):
+    try:
+        return len((record or {}).get(key) or [])
+    except (TypeError, AttributeError):
+        return 0
+
+
+def _ask_step_missing(record):
+    """Return ``(chunks without an ask result, chunks)``, questions mode.
+
+    A chunk's ask call that failed is in ``hunt_failures``; one that
+    never ran (budget) is in ``hunt_skipped``.
+    """
+    missing = _count(record, "hunt_failures") + _count(record, "hunt_skipped")
+    return missing, max(_count(record, "chunks"), missing)
+
+
 def incomplete_warning(record):
     """Return the one-line incomplete-review warning, or None.
 
@@ -426,14 +443,30 @@ def incomplete_warning(record):
     (<reason>). This is not a clean result."``; a verify-only
     incomplete instead names the failed verify batches, and a run
     with both appends the verify count to the unanswered line.
+
+    In questions mode a chunk whose ask call failed or never ran has no
+    questions at all, so it is named on its own (``the ask step failed
+    on <a> of <c> chunks``) and never counted as an unanswered question.
     """
     summary = incomplete_summary(record)
     if summary is None:
         return None
     n, m, unit, reason, verify_failed = summary
+    parts = []
+    if unit == "questions":
+        ask_missing, ask_total = _ask_step_missing(record)
+        if ask_missing:
+            parts.append(
+                "the ask step failed on %d of %d chunk%s, so no questions "
+                "were written for %s" % (
+                    ask_missing, ask_total, "" if ask_total == 1 else "s",
+                    "it" if ask_missing == 1 else "them"))
+            # ``n`` counts failed ask calls too; only probes are questions.
+            n = max(0, n - _count(record, "hunt_failures"))
     if n > 0:
-        line = ("> INCOMPLETE REVIEW: %d of %d %s not answered "
-                "(%s)." % (n, m, unit, reason))
+        parts.append("%d of %d %s not answered" % (n, m, unit))
+    if parts:
+        line = "> INCOMPLETE REVIEW: %s (%s)." % ("; ".join(parts), reason)
         if verify_failed:
             line = ("%s; %d verify batches failed."
                     % (line[:-1], verify_failed))
