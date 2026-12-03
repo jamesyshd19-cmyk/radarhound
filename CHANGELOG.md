@@ -27,6 +27,9 @@ change behaviour.
 
 ### Fixed
 
+- `start_gap_seconds` is now always respected. On Windows a sleep can end a
+  clock tick early, so two engine calls could start about 15 ms closer than
+  the configured gap.
 - Reviews that run at the same time could still fail with `failed to read
   .git/worktrees/<name>/commondir`. 0.1.3 removed one cause (a shared
   worktree name) but not the other: git reads every worktree's files while it

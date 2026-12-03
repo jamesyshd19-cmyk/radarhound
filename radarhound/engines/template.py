@@ -559,12 +559,15 @@ class TemplateEngine:
                 gap = 0.0
         if gap and gap > 0:
             with _start_lock_for(self.name):
-                now = time.monotonic()
                 last = _LAST_START.get(self.name)
                 if last is not None:
-                    wait = (last + gap) - now
-                    if wait > 0:
-                        time.sleep(wait)
+                    # Sleep until the gap has really passed: on Windows a
+                    # sleep can end one clock tick (~15 ms) early.
+                    while True:
+                        wait = (last + gap) - time.monotonic()
+                        if wait <= 0:
+                            break
+                        time.sleep(max(wait, 0.001))
                 _LAST_START[self.name] = time.monotonic()
 
         started = time.monotonic()

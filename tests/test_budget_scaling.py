@@ -294,6 +294,11 @@ class IncompleteWarningTest(unittest.TestCase):
         lines = output_mod.render_markdown(payload, chunks, scope).splitlines()
         self.assertEqual(lines[2], "Version: %s" % radarhound.__version__)
         self.assertTrue(lines[3].startswith("Range: "))
+        # A review saved before 0.1.4 has no version: no line, no error.
+        del payload["rh_version"]
+        lines = output_mod.render_markdown(payload, chunks, scope).splitlines()
+        self.assertTrue(lines[2].startswith("Range: "))
+        self.assertFalse(any(line.startswith("Version:") for line in lines))
 
     def test_failed_ask_step_is_not_counted_as_questions(self):
         # Two ask calls failed, so no question exists: never "2 of 0
