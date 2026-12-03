@@ -16,6 +16,15 @@ from pathlib import Path
 SEVERITY_ORDER = ("Critical", "Major", "Minor")
 
 
+def _rh_version():
+    try:
+        from . import __version__
+
+        return str(__version__)
+    except Exception:
+        return ""
+
+
 def _is_code_finding(finding):
     """Return True for code findings (missing kind counts as code)."""
     try:
@@ -290,6 +299,9 @@ def build_payload(review_id, scope, decision, chunks, findings, refuted,
             "seconds": sum(call.get("seconds", 0.0) for call in calls),
         },
         "engines": dict(engines),
+        # Which release wrote this review, so reports from many projects
+        # can be compared across versions.
+        "rh_version": _rh_version(),
         "minutes": minutes,
         "budget_hit": budget_hit,
         "context": _context_record(context),
@@ -560,6 +572,8 @@ def render_markdown(payload, chunks, scope):
         lines.append(warning)
     lines.append("# Radarhound review %s" % payload["id"])
     lines.append("")
+    if payload.get("rh_version"):
+        lines.append("Version: %s" % payload["rh_version"])
     lines.append("Range: %s (%s)" % (
         payload["range"],
         "incremental" if payload["incremental"] else "merge-base",

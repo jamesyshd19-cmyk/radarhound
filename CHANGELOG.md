@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## [0.1.4] - 2026-12-03
+
 ### Changed
 
 - The project moved to https://github.com/mohammedsaif1990/radarhound.
@@ -15,6 +17,8 @@ change behaviour.
 
 ### Added
 
+- Each review records the Radarhound version that wrote it: a `Version:` line
+  under the report title, and `rh_version` in the JSON.
 - Every release gets a page under GitHub Releases, with this changelog's
   section for that version as its notes. The release workflow creates it
   after PyPI and npm, and stops before publishing anything if the changelog
@@ -124,6 +128,7 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.4]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.0...v0.1.1

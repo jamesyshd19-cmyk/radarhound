@@ -286,6 +286,15 @@ class IncompleteWarningTest(unittest.TestCase):
             "This is not a clean result.",
         )
 
+    def test_report_names_the_version_that_wrote_it(self):
+        import radarhound
+
+        payload, chunks, scope = _payload(status="reviewed")
+        self.assertEqual(payload["rh_version"], radarhound.__version__)
+        lines = output_mod.render_markdown(payload, chunks, scope).splitlines()
+        self.assertEqual(lines[2], "Version: %s" % radarhound.__version__)
+        self.assertTrue(lines[3].startswith("Range: "))
+
     def test_failed_ask_step_is_not_counted_as_questions(self):
         # Two ask calls failed, so no question exists: never "2 of 0
         # questions not answered".
