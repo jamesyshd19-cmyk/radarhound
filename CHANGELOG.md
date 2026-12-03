@@ -6,6 +6,13 @@ change behaviour.
 
 ## Unreleased
 
+### Added
+
+- A review notices when the computer slept while it ran. The report gets a
+  `Slept:` line, and an incomplete review says "The computer slept for about
+  N minutes during this review; run the review again." Before, the report
+  blamed engine failures or the time budget.
+
 ### Fixed
 
 - Reviews that run at the same time no longer share one git worktree name.

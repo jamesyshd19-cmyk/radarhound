@@ -436,6 +436,16 @@ def _ask_step_missing(record):
     return missing, max(_count(record, "chunks"), missing)
 
 
+def _slept_minutes_text(record):
+    """``"about N minutes"`` when the computer slept during the review."""
+    from . import sleepwatch
+
+    try:
+        return sleepwatch.minutes_text((record or {}).get("slept_seconds"))
+    except Exception:
+        return None
+
+
 def incomplete_warning(record):
     """Return the one-line incomplete-review warning, or None.
 
@@ -447,10 +457,18 @@ def incomplete_warning(record):
     In questions mode a chunk whose ask call failed or never ran has no
     questions at all, so it is named on its own (``the ask step failed
     on <a> of <c> chunks``) and never counted as an unanswered question.
+
+    A review during which the computer slept gets one more sentence:
+    the failures are then the sleep's, and running it again is the fix.
     """
     summary = incomplete_summary(record)
     if summary is None:
         return None
+    slept = _slept_minutes_text(record)
+    tail = " This is not a clean result."
+    if slept:
+        tail += (" The computer slept for %s during this review; run the "
+                 "review again." % slept)
     n, m, unit, reason, verify_failed = summary
     parts = []
     if unit == "questions":
@@ -470,11 +488,11 @@ def incomplete_warning(record):
         if verify_failed:
             line = ("%s; %d verify batches failed."
                     % (line[:-1], verify_failed))
-            return line + " This is not a clean result."
-        return line + " This is not a clean result."
+            return line + tail
+        return line + tail
     if verify_failed:
-        return ("> INCOMPLETE REVIEW: %d verify batches failed. "
-                "This is not a clean result." % verify_failed)
+        return ("> INCOMPLETE REVIEW: %d verify batches failed."
+                % verify_failed) + tail
     return None
 
 
@@ -603,6 +621,10 @@ def render_markdown(payload, chunks, scope):
     lines.append(header_line)
     for _engine_note in payload.get("engine_notes") or []:
         lines.append("Engine note: %s" % _engine_note)
+    _slept_text = _slept_minutes_text(payload)
+    if _slept_text:
+        lines.append("Slept: the computer slept for %s during this review"
+                     % _slept_text)
     try:
         _tokens_value = payload.get("tokens")
     except Exception:

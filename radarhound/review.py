@@ -1480,7 +1480,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                      description_file=None, context=None, hunt_mode=None,
                      no_fetch=False, branch=None, scope_choice=None,
                      pre_existing=None, report_mode=None, again=False,
-                     pr=None):
+                     pr=None, sleep_watch=None):
     """Run the review flow. Returns an info dict.
 
     ``engines`` optionally injects ``{name: engine}`` instances (tests);
@@ -2213,6 +2213,20 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         payload["engines"]["ask"] = ask_name
         if _engine_notes:
             payload["engine_notes"] = list(_engine_notes)
+    _slept_s = 0.0
+    if sleep_watch is not None:
+        try:
+            _slept_s = float(sleep_watch.slept_seconds())
+        except Exception:
+            _slept_s = 0.0
+    if _slept_s >= 60:
+        # Engine calls that were running are past their timeout on wake,
+        # so the failures below are the sleep's, not the engine's.
+        payload["slept_seconds"] = int(round(_slept_s))
+        from . import sleepwatch as _sleepwatch_mod
+
+        print("radarhound: the computer slept for %s during this review"
+              % _sleepwatch_mod.minutes_text(_slept_s), file=sys.stderr)
     json_path, md_path = output_mod.write_review(
         reviews_dir, review_id, payload, chunks, scope)
 
@@ -2256,6 +2270,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         "asked": _summary[1] if _summary else 0,
         "unit": _summary[2] if _summary else None,
         "incomplete_reason": _summary[3] if _summary else None,
+        "slept_seconds": payload.get("slept_seconds", 0),
         "decision": decision,
         "chunks": chunks,
         "scope": scope,
@@ -2421,16 +2436,19 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
                   % (_pid2, _hhmm2, _args),
                   file=sys.stderr)
             raise SystemExit(3)
+    from . import sleepwatch
+
     try:
-        return _run_review_impl(
-            repo=repo, base=base, head=head, full=full,
-            dry_run=dry_run, engines=engines,
-            memory_dir=memory_dir, mr=mr, post=post, client=client,
-            title=title, description_file=description_file,
-            context=context, hunt_mode=hunt_mode, no_fetch=no_fetch,
-            branch=branch, scope_choice=scope_choice,
-            pre_existing=pre_existing, report_mode=report_mode,
-            again=again, pr=pr)
+        with sleepwatch.SleepWatch() as _sleep_watch:
+            return _run_review_impl(
+                repo=repo, base=base, head=head, full=full,
+                dry_run=dry_run, engines=engines,
+                memory_dir=memory_dir, mr=mr, post=post, client=client,
+                title=title, description_file=description_file,
+                context=context, hunt_mode=hunt_mode, no_fetch=no_fetch,
+                branch=branch, scope_choice=scope_choice,
+                pre_existing=pre_existing, report_mode=report_mode,
+                again=again, pr=pr, sleep_watch=_sleep_watch)
     finally:
         try:
             current, ok = _read_review_lock_info(lock_path)
