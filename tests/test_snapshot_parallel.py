@@ -124,6 +124,11 @@ class SnapshotParallelTest(unittest.TestCase):
             if list(args[:2]) == ["worktree", "add"]:
                 calls["add"] += 1
                 if calls["add"] == 1:
+                    # A failed add can leave its folder behind; the retry
+                    # only works if that folder is removed first.
+                    leftover = Path(args[3])
+                    leftover.mkdir(parents=True)
+                    (leftover / "half.txt").write_text("x", encoding="utf-8")
                     raise gitutil.GitError(
                         "git worktree add failed (exit 128)",
                         stderr="fatal: failed to read .git/worktrees/"
@@ -139,10 +144,22 @@ class SnapshotParallelTest(unittest.TestCase):
     def test_another_git_error_is_not_retried(self):
         from radarhound import gitutil
 
-        with mock.patch("time.sleep") as slept:
+        real_run = gitutil.run
+        calls = {"add": 0}
+
+        def failing_add(args, *rest, **kwargs):
+            if list(args[:2]) == ["worktree", "add"]:
+                calls["add"] += 1
+                raise gitutil.GitError(
+                    "git worktree add failed (exit 128)",
+                    stderr="fatal: invalid reference: deadbeef")
+            return real_run(args, *rest, **kwargs)
+
+        with mock.patch.object(gitutil, "run", failing_add),                 mock.patch("time.sleep") as slept:
             with self.assertRaises(gitutil.GitError):
-                with Snapshot(self.repo, head="no-such-ref"):
+                with Snapshot(self.repo, head="HEAD"):
                     pass
+        self.assertEqual(calls["add"], 1)
         slept.assert_not_called()
 
 
