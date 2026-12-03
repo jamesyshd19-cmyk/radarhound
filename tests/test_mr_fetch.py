@@ -128,6 +128,22 @@ class MrFetchTest(unittest.TestCase):
         for bad in ("$(curl evil|sh)", "-x", "a;b", "a b", ""):
             self.assertEqual(gitlab_mod._safe_ref(bad), "<target branch>")
 
+    def test_the_review_passes_the_mr_target_branch(self):
+        from radarhound.review import run_review
+
+        seen = {}
+
+        def _ensure(*args, **kwargs):
+            seen.update(kwargs)
+            raise SystemExit(2)
+
+        mr = dict(self._mr(), target_branch="release/2")
+        with unittest.mock.patch(
+                "radarhound.gitlab.ensure_mr_commits", _ensure),                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),                 self.assertRaises(SystemExit):
+            run_review(repo=self.repo, mr=10, client=FakeGlab(mr),
+                       engines=_empty_engines(), scope_choice="mr")
+        self.assertEqual(seen.get("target_branch"), "release/2")
+
 class StaleBaseTest(unittest.TestCase):
     """The base is behind the same branch on another remote (#40)."""
 
