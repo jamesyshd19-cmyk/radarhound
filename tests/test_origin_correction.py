@@ -137,6 +137,28 @@ class ReviewFindingsTest(unittest.TestCase):
         # One shared short line does not make a new function old code.
         self.assertEqual(fresh["origin"], "introduced")
 
+    def test_short_lines_alone_still_count_and_half_is_not_most(self):
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="new.py", status="A", old_path=None),
+            SimpleNamespace(path="old.py", status="D", old_path=None),
+        ])
+        body = ["x = a / b", "first_new_line()", "total = compute_total(cart)",
+                "f1()", "f2()", "f3()", "f4()", "f5()", "f6()", "f7()"]
+        diffs = {"new.py": "@@ -0,0 +1,10 @@\n"
+                           + "".join("+" + line + "\n" for line in body),
+                 "old.py": "@@ -1,2 +0,0 @@\n-x = a / b\n"
+                           "-total = compute_total(cart)\n"}
+        # Only short lines cited, and the one cited was deleted: old code.
+        short = {"file": "new.py", "line_start": 1, "line_end": 1,
+                 "origin": "pre-existing"}
+        # Two long lines cited, one carried over: half is not most.
+        half = {"file": "new.py", "line_start": 2, "line_end": 3,
+                "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [short, half], scope, diffs), 1)
+        self.assertEqual(short["origin"], "pre-existing")
+        self.assertEqual(half["origin"], "introduced")
+
     def test_a_huge_line_range_is_not_expanded(self):
         finding = {"file": "a.py", "line_start": 5, "line_end": 10 ** 9,
                    "origin": "pre-existing"}

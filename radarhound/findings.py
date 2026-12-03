@@ -188,10 +188,12 @@ def correct_origins(findings, scope, diff_text_by_file):
         added = added_by_file.get(path, {})
         # Code carried over from a file this change deleted is old code,
         # even in a file that is new: most of its cited lines (short ones
-        # such as "return None" or "}" left out) were deleted with a file.
+        # such as "return None" or "}" left out, unless every cited line is
+        # short) were deleted with a file.
         if cited is not None and deleted_lines:
-            telling = [added.get(number, "").strip() for number in cited]
-            telling = [text for text in telling if len(text) >= 12]
+            texts = [added.get(number, "").strip() for number in cited]
+            texts = [text for text in texts if text]
+            telling = [text for text in texts if len(text) >= 12] or texts
             carried = sum(1 for text in telling if text in deleted_lines)
             if telling and carried * 2 > len(telling):
                 continue
