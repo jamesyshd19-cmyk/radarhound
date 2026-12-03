@@ -186,13 +186,32 @@ def _location(finding):
     return path
 
 
+def _short_range(rng):
+    """``<sha>..<sha>`` with each full commit id cut to 7 characters."""
+    parts = str(rng or "").split("..")
+    if len(parts) == 2 and all(
+            len(part) == 40 and all(c in "0123456789abcdef" for c in part)
+            for part in parts):
+        return "%s..%s" % (parts[0][:7], parts[1][:7])
+    return str(rng or "")
+
+
 def comment_body(payload, repo=None, head_sha=None):
     """The PR comment: a summary line, then one block per finding."""
     findings = list(payload.get("findings") or [])
     status = payload.get("status") or "reviewed"
     lines = [COMMENT_MARKER, "## Radarhound review", ""]
-    rng = payload.get("range") or ""
-    if not findings:
+    rng = _short_range(payload.get("range"))
+    if status == "skipped":
+        reason = str((payload.get("decision") or {}).get("reason") or "")
+        if reason.startswith("skipped: "):
+            reason = reason[len("skipped: "):]
+        # The first clause says why; the rest is per-file detail that
+        # belongs in the report.
+        reason = reason.split(";")[0].strip()
+        lines.append("Nothing to review in `%s`%s" % (
+            rng, ": %s." % reason if reason else "."))
+    elif not findings:
         lines.append("No findings in `%s`." % rng)
     else:
         counts = {}
@@ -208,7 +227,7 @@ def comment_body(payload, repo=None, head_sha=None):
         lines.append("")
         lines.append("Only the commits since the last review were checked "
                      "(`--scope latest`).")
-    if status != "reviewed":
+    if status not in ("reviewed", "skipped"):
         lines.append("")
         lines.append("**This review is incomplete** (%s); some code was not "
                      "checked." % status)
@@ -230,7 +249,8 @@ def comment_body(payload, repo=None, head_sha=None):
             block += ["", "**Trigger:** %s" % str(finding["trigger"]).strip()]
         block.append("<!-- radarhound fp=%s -->" % finding.get("fp", ""))
         blocks.append("\n".join(block))
-    footer = "\n".join(["", "---",
+    # The empty line matters: text directly above "---" becomes a heading.
+    footer = "\n".join(["", "", "---",
                         "<sub>[Radarhound](https://github.com/radarhound/radarhound) "
                         "review %s</sub>" % payload.get("id", "")]) + "\n"
     cut_note = ("\n\n*%d more finding%s did not fit in a GitHub comment; the "

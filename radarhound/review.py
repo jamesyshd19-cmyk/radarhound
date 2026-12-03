@@ -1879,7 +1879,19 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         _write_state(state_file, state)
         print(decision.reason)
         print(str(md_path))
+        _skip_posted, _skip_post_error = None, None
+        if post and pr_number is not None:
+            # A skipped review still answers on the pull request, so the
+            # author is not left waiting for a comment that never comes.
+            _skip_posted, _skip_post_error = _post_pr_review(
+                client, pr_repo, pr_number, payload, scope.head_sha)
+        elif post:
+            print("radarhound: --post ignored: nothing was reviewed",
+                  file=sys.stderr)
         return {
+            "pr": pr_number,
+            "posted_url": _skip_posted,
+            "post_error": _skip_post_error,
             "id": review_id,
             "md": str(md_path),
             "json": str(json_path),

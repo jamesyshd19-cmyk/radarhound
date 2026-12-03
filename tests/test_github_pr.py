@@ -159,6 +159,33 @@ class PullRequestReviewTest(unittest.TestCase):
         self.assertIn("No findings", client.comments[0]["body"])
         self.assertIn("updated the review comment", err)
 
+    def test_post_on_a_docs_only_pr_says_nothing_was_reviewed(self):
+        _git(self.repo, "checkout", "-b", "docs-pr", self.fork_point)
+        (self.repo / "NOTES.md").write_text("# Notes\n\nText.\n",
+                                            encoding="utf-8")
+        _git(self.repo, "add", "NOTES.md")
+        _git(self.repo, "commit", "-m", "notes")
+        pr = self._pr()
+        pr["head"] = {"sha": _git(self.repo, "rev-parse", "HEAD").strip(),
+                      "ref": "docs-pr"}
+        client = FakeGh(pr)
+        info, err = self._review(client, post=True)
+        self.assertEqual(len(client.comments), 1)
+        body = client.comments[0]["body"]
+        self.assertIn("Nothing to review in `%s..%s`: 0 code lines (1 docs "
+                      "files, 0 test files)." % (self.fork_point[:7],
+                                                  pr["head"]["sha"][:7]), body)
+        # Text directly above "---" would render as a heading.
+        self.assertIn(".\n\n---\n", body)
+        self.assertNotIn("No findings", body)
+        self.assertNotIn("incomplete", body)
+        self.assertIn("posted the review comment", err)
+        self.assertEqual(info["posted_url"], client.comments[0]["html_url"])
+        self.assertEqual(info["pr"], 7)
+        # A second --post edits the same comment.
+        self._review(client, post=True)
+        self.assertEqual(len(client.comments), 1)
+
     def test_post_after_a_new_push_covers_the_whole_pr(self):
         client = FakeGh(self._pr())
         self._review(client, post=True)

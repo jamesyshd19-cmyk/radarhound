@@ -11,6 +11,11 @@ change behaviour.
 - Reviews that run at the same time no longer share one git worktree name.
   Before, one of them could fail with `failed to read
   .git/worktrees/wt/commondir`.
+- `rh review --pr N --post` on a pull request with nothing to review (docs
+  only, for example) now posts a short comment that says so. Before, it
+  posted nothing and did not say why.
+- The posted comment shows short commit ids, and a comment without findings
+  no longer renders its summary line as a heading.
 
 ### Changed
 
