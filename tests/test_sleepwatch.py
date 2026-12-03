@@ -128,6 +128,11 @@ class StageEnginesTest(unittest.TestCase):
             {"review_id": "r1", "stage": "ask", "engine": "opus", "rc": 0},
             {"review_id": "r1", "stage": "ask", "engine": "sonnet", "rc": 0},
             {"review_id": "r1", "stage": "probe", "engine": "haiku", "rc": 0},
+            # Exit code 0 with an empty answer is a failed call.
+            {"review_id": "r1", "stage": "ask", "engine": "silent", "rc": 0,
+             "answer_chars": 0},
+            {"review_id": "r1", "stage": "ask", "engine": "opus", "rc": 0,
+             "answer_chars": 120},
             {"review_id": "r2", "stage": "ask", "engine": "other", "rc": 0},
         ]
         calls.write_text(

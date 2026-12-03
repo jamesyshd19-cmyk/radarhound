@@ -18,10 +18,12 @@ change behaviour.
 - Reviews that run at the same time no longer share one git worktree name.
   Before, one of them could fail with `failed to read
   .git/worktrees/wt/commondir`.
-- In questions mode the report header names the engine the ask step really
-  ran on (`ask=`). When `ask_engine` or `triage_engine` could not be used, an
-  `Engine note:` line says why and names the `rh canary` call that fixes it.
-  Before, only the terminal said so.
+- The report header names the engines that really answered, taken from the
+  call log: `hunt=` for the hunt step and, in questions mode, `ask=` for the
+  ask step. When `ask_engine` or `triage_engine` could not be used, or calls
+  moved to the next engine after failures, an `Engine note:` line says why
+  and names the `rh canary` call that fixes it. Before, only the terminal
+  said so.
 - A Critical or Major test finding that was there before the change is now
   listed under `## Pre-existing`, not under `## Major`. The severity headings
   count only what the change introduced.

@@ -763,6 +763,20 @@ def _fetch_gitlab_mr(cfg, mr, client):
             mr_data.get("source_branch") or "", client)
 
 
+def _pr_has_own_comment(client, repo, number):
+    """True when the signed-in user's Radarhound comment is on the PR.
+
+    A failed lookup counts as "no comment": the caller then tries to
+    post, and that attempt reports the error.
+    """
+    from . import github as github_mod
+
+    try:
+        return github_mod._find_own_comment(client, repo, number) is not None
+    except github_mod.GhError:
+        return False
+
+
 def _post_pr_review(client, repo, number, payload, head_sha):
     """Post or update the PR comment. Returns (url, error); never raises."""
     from . import github as github_mod
@@ -1261,6 +1275,11 @@ def _stage_engines(calls_file, review_id, stage):
             continue
         try:
             failed = int(entry.get("rc", 0) or 0) != 0
+            # An empty answer is a failed call for every pass, also with
+            # exit code 0; the chunk is then retried on the next engine.
+            if "answer_chars" in entry and not int(
+                    entry.get("answer_chars") or 0):
+                failed = True
         except (TypeError, ValueError):
             failed = True
         name = str(entry.get("engine") or "")
@@ -1908,10 +1927,12 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         print(decision.reason)
         print(str(md_path))
         _skip_posted, _skip_post_error = None, None
-        if post and pr_number is not None and scope.incremental:
+        if (post and pr_number is not None and scope.incremental
+                and _pr_has_own_comment(client, pr_repo, pr_number)):
             # Only the newest commits were looked at (--scope latest) and
             # they hold nothing to review. Posting would replace a comment
-            # whose findings still apply to the pull request.
+            # whose findings still apply to the pull request. Without a
+            # comment there is nothing to keep, and the branch below posts.
             print("radarhound: nothing new to review; the comment on pull "
                   "request #%d was left as it is" % pr_number,
                   file=sys.stderr)
@@ -2255,8 +2276,20 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             _engine_notes.append(
                 "ask calls failed on %s; %s wrote those questions"
                 % (ask_name, ", ".join(_ask_others)))
-        if _engine_notes:
-            payload["engine_notes"] = list(_engine_notes)
+    # The same for the hunt step (the probes, in questions mode): after
+    # two failures in a row the next hunt engine takes over.
+    _hunt_used = _stage_engines(
+        calls_file, review_id,
+        "probe" if _effective_hunt_mode == "questions" else "hunt")
+    if _hunt_used:
+        payload["engines"]["hunt"] = "+".join(_hunt_used)
+        _hunt_others = [name for name in _hunt_used if name != hunt_name]
+        if _hunt_others:
+            _engine_notes.append(
+                "hunt calls failed on %s; %s answered those"
+                % (hunt_name, ", ".join(_hunt_others)))
+    if _engine_notes:
+        payload["engine_notes"] = list(_engine_notes)
     _slept_s = 0.0
     if sleep_watch is not None:
         try:

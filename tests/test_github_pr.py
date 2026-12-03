@@ -224,6 +224,27 @@ class PullRequestReviewTest(unittest.TestCase):
         self.assertIsNone(info["posted_url"])
         self.assertIsNone(info["post_error"])
 
+    def test_a_docs_only_push_with_scope_latest_posts_when_no_comment(self):
+        # An earlier review without --post left state but no comment, so
+        # there is nothing to keep: the author still gets an answer.
+        client = FakeGh(self._pr())
+        self._review(client)
+        self.assertFalse(client.comments)
+        _git(self.repo, "checkout", "feat-pr")
+        (self.repo / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
+        _git(self.repo, "add", "NOTES.md")
+        _git(self.repo, "commit", "-m", "docs push")
+        self.head = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "checkout", "main")
+        client.pr_data = self._pr()
+        info, err = self._review(client, post=True, scope_choice="latest")
+        self.assertEqual(len(client.comments), 1)
+        self.assertIn("Nothing to review", client.comments[0]["body"])
+        self.assertIn("Only the commits since the last review were checked",
+                      client.comments[0]["body"])
+        self.assertNotIn("left as it is", err)
+        self.assertEqual(info["posted_url"], client.comments[0]["html_url"])
+
     def test_post_of_an_already_reviewed_range_posts_that_review(self):
         client = FakeGh(self._pr())
         self._review(client, scope_choice="mr")
