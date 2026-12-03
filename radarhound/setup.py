@@ -266,7 +266,16 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
                   if not (entry.get("find") and entry.get("write_blocked")
                           and entry.get("shell_blocked"))]
         passed = [name for name in engine_names if name not in failed]
-        if any(name in REVIEW_ENGINES for name in failed):
+        # A review needs the shipped pair, one hunt engine and the verify
+        # engine; the ask, triage and classifier engines fall back.
+        hunt_names = list(getattr(setup_cfg, "hunt_engines", None) or [])
+        verify_name = canary_mod.engine_for_key(
+            "verify_engine", getattr(setup_cfg, "verify_engine", ""))
+        required_failed = (
+            any(name in REVIEW_ENGINES for name in failed)
+            or verify_name in failed
+            or (hunt_names and all(name in failed for name in hunt_names)))
+        if required_failed:
             blocked = True
             out.bad("Engine check failed for %s:" % ", ".join(failed))
             out.line(log.getvalue().rstrip())

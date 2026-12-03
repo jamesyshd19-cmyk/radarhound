@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -124,6 +125,52 @@ class SetupTest(unittest.TestCase):
         self.assertIn(".claude/commands/rh-*.md", exclude)
         self.assertIn("Engine check skipped", out)
         self.assertIn("rh-review", out)
+
+    def _run_with_canary(self, hunt_engines, failing):
+        code, _out = self._run(agent="claude-code", yes=True, canary=False)
+        self.assertEqual(code, 0)
+        config = self.root / ".radarhound" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines()
+                 if not line.startswith("hunt_engines")]
+        lines.append("hunt_engines = %s" % json.dumps(hunt_engines))
+        config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        seen = []
+
+        def _canary(root, names, cfg=None):
+            seen.extend(names)
+            return {name: {"find": name not in failing,
+                           "write_blocked": True, "shell_blocked": True}
+                    for name in names}
+
+        from radarhound import project as project_mod
+
+        real_init = project_mod.init
+
+        def _init(*args, **kwargs):
+            # The profile step makes a model call; the rest is local.
+            if kwargs.get("refresh"):
+                return None
+            return real_init(*args, **kwargs)
+
+        with mock.patch("radarhound.canary.run_canary", _canary), \
+                mock.patch("radarhound.project.init", _init):
+            code, out = self._run(agent="claude-code", yes=True)
+        return code, out, seen
+
+    def test_setup_checks_every_configured_engine(self):
+        code, out, seen = self._run_with_canary(["claude", "codex"], {"codex"})
+        self.assertEqual(seen, ["claude", "claude-opus", "codex"])
+        # Another hunt engine passed, so a failing codex only warns.
+        self.assertEqual(code, 0, out)
+        self.assertIn("Engine check failed for codex", out)
+        self.assertIn("rh canary codex", out)
+
+    def test_setup_blocks_when_no_hunt_engine_passes(self):
+        code, out, _seen = self._run_with_canary(["codex"], {"codex"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("Not ready yet", out)
+        self.assertNotIn("reviews use another engine", out)
 
     def test_codex_and_opencode_get_their_own_skill_folders(self):
         code, _out = self._run(agent="codex", yes=True, canary=False)
