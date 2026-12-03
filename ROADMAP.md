@@ -1,20 +1,20 @@
 # Roadmap
 
 The work is planned in four releases. Each one is a
-[milestone](https://github.com/radarhound/radarhound/milestones) on GitHub,
+[milestone](https://github.com/mohammedsaif1990/radarhound/milestones) on GitHub,
 and every item in it is an issue. This page gives the themes; the issues hold
 the details.
 
 To take an issue, say so on it before you begin, so two people do not do the
 same thing. Issues marked
-[`good first issue`](https://github.com/radarhound/radarhound/labels/good%20first%20issue)
+[`good first issue`](https://github.com/mohammedsaif1990/radarhound/labels/good%20first%20issue)
 and
-[`help wanted`](https://github.com/radarhound/radarhound/labels/help%20wanted)
+[`help wanted`](https://github.com/mohammedsaif1990/radarhound/labels/help%20wanted)
 are good places to start.
 
 ## 0.1.3: The report tells the truth
 
-[Milestone 1](https://github.com/radarhound/radarhound/milestone/1). Small
+[Milestone 1](https://github.com/mohammedsaif1990/radarhound/milestone/1). Small
 fixes to what a review reports, so a first user can trust every line of it:
 
 - parallel reviews that collide on one git worktree name
@@ -25,7 +25,7 @@ fixes to what a review reports, so a first user can trust every line of it:
 
 ## 0.2.0: Runs on every pull request
 
-[Milestone 2](https://github.com/radarhound/radarhound/milestone/2). Review
+[Milestone 2](https://github.com/mohammedsaif1990/radarhound/milestone/2). Review
 each pull request automatically, on GitHub and GitLab:
 
 - a GitHub Action and a GitLab CI template
@@ -35,7 +35,7 @@ each pull request automatically, on GitHub and GitLab:
 
 ## 0.2.x: Any agent, any system
 
-[Milestone 3](https://github.com/radarhound/radarhound/milestone/3). The
+[Milestone 3](https://github.com/mohammedsaif1990/radarhound/milestone/3). The
 tests pass on Windows, Linux and macOS, but real reviews have only been run
 on Windows, with Claude Code:
 
@@ -46,7 +46,7 @@ on Windows, with Claude Code:
 
 ## 0.3.0: Finds more, faster
 
-[Milestone 4](https://github.com/radarhound/radarhound/milestone/4). Close
+[Milestone 4](https://github.com/mohammedsaif1990/radarhound/milestone/4). Close
 known misses and measure the result:
 
 - a public evaluation set, so anyone can score a change with `rh eval`

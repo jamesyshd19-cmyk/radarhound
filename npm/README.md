@@ -33,9 +33,9 @@ default).
 
 - The launcher runs the release with the same version number as this package.
   Set `RADARHOUND_SPEC` to run something else, for example
-  `git+https://github.com/radarhound/radarhound`.
+  `git+https://github.com/mohammedsaif1990/radarhound`.
 - If you use the Claude Code slash commands (`rh slash install`), install with
   `uv tool install radarhound` instead. The slash commands record where the
   package lives, and a launcher run lives in a cache that can be cleared.
 
-Documentation: https://github.com/radarhound/radarhound
+Documentation: https://github.com/mohammedsaif1990/radarhound

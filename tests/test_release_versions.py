@@ -49,6 +49,27 @@ class ReleaseVersionsTest(unittest.TestCase):
         self.assertTrue(real and real.strip())
         self.assertNotIn("## [", real)
 
+    def test_one_repository_everywhere(self):
+        # npm refuses a publish with provenance when package.json names a
+        # repository other than the one the workflow runs in, and every
+        # link should point at the repository's current home.
+        with open(ROOT / "pyproject.toml", "rb") as handle:
+            urls = tomllib.load(handle)["project"]["urls"]
+        repo = urls["Repository"].rstrip("/")
+        self.assertRegex(repo, r"^https://github\.com/[\w.-]+/radarhound$")
+        npm = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(npm["repository"]["url"], "git+%s.git" % repo)
+        self.assertEqual(npm["homepage"], repo)
+        self.assertEqual(npm["bugs"]["url"], repo + "/issues")
+        owner_links = __import__("re").compile(
+            r"https://github\.com/([\w.-]+)/radarhound\b")
+        for path in ["README.md", "CONTRIBUTING.md", "ROADMAP.md",
+                     "CHANGELOG.md", "npm/README.md", "radarhound/github.py",
+                     "radarhound/setup.py"]:
+            text = (ROOT / path).read_text(encoding="utf-8")
+            for match in owner_links.finditer(text):
+                self.assertEqual(match.group(0), repo, path)
+
     def test_npm_launcher_names_both_commands(self):
         npm = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
         with open(ROOT / "pyproject.toml", "rb") as handle:

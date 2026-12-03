@@ -22,13 +22,13 @@
   ],
   "author": "Mohammedsaif Kordia",
   "license": "MIT",
-  "homepage": "https://github.com/radarhound/radarhound",
+  "homepage": "https://github.com/mohammedsaif1990/radarhound",
   "bugs": {
-    "url": "https://github.com/radarhound/radarhound/issues"
+    "url": "https://github.com/mohammedsaif1990/radarhound/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/radarhound/radarhound.git",
+    "url": "git+https://github.com/mohammedsaif1990/radarhound.git",
     "directory": "npm"
   }
 }

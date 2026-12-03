@@ -1,14 +1,14 @@
 # Contributing
 
 Thanks for looking. The project is early, so the most useful contributions
-are the open [issues](https://github.com/radarhound/radarhound/issues);
+are the open [issues](https://github.com/mohammedsaif1990/radarhound/issues);
 [ROADMAP.md](ROADMAP.md) groups them into releases. Real reviews on Linux and
 macOS, more verified engines, and a public evaluation set help the most.
 
 ## Set up
 
 ```text
-git clone https://github.com/radarhound/radarhound
+git clone https://github.com/mohammedsaif1990/radarhound
 cd radarhound
 python -m venv .venv
 .venv/bin/pip install -e .        # Windows: .venv\Scripts\pip install -e .

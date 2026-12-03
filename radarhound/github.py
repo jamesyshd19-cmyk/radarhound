@@ -320,7 +320,7 @@ def comment_body(payload, repo=None, head_sha=None):
         blocks.append("\n".join(block))
     # The empty line matters: text directly above "---" becomes a heading.
     footer = "\n".join(["", "", "---",
-                        "<sub>[Radarhound](https://github.com/radarhound/radarhound) "
+                        "<sub>[Radarhound](https://github.com/mohammedsaif1990/radarhound) "
                         "review %s</sub>" % payload.get("id", "")]) + "\n"
     cut_note = ("\n\n*%d more finding%s did not fit in a GitHub comment; the "
                 "full report is %s.md on the reviewer's machine.*")

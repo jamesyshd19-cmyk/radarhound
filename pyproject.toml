@@ -24,10 +24,10 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/radarhound/radarhound"
-Repository = "https://github.com/radarhound/radarhound"
-Issues = "https://github.com/radarhound/radarhound/issues"
-Documentation = "https://github.com/radarhound/radarhound/tree/main/docs"
+Homepage = "https://github.com/mohammedsaif1990/radarhound"
+Repository = "https://github.com/mohammedsaif1990/radarhound"
+Issues = "https://github.com/mohammedsaif1990/radarhound/issues"
+Documentation = "https://github.com/mohammedsaif1990/radarhound/tree/main/docs"
 
 [project.scripts]
 rh = "radarhound.cli:main"

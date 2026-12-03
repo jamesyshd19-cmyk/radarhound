@@ -321,7 +321,7 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
         out.line("  2. Run: rh review")
     out.line("  3. Record your verdicts with rh feedback; Radarhound learns from them.")
     out.line()
-    out.line("  Guide: https://github.com/radarhound/radarhound/blob/main/docs/WALKTHROUGH.md")
+    out.line("  Guide: https://github.com/mohammedsaif1990/radarhound/blob/main/docs/WALKTHROUGH.md")
     out.line()
     return 0
 
