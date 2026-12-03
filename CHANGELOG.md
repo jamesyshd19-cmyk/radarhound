@@ -11,6 +11,12 @@ change behaviour.
 - Reviews that run at the same time no longer share one git worktree name.
   Before, one of them could fail with `failed to read
   .git/worktrees/wt/commondir`.
+- A Critical or Major test finding that was there before the change is now
+  listed under `## Pre-existing`, not under `## Major`. The severity headings
+  count only what the change introduced.
+- The comment posted by `--post` lists one block per group of findings, most
+  severe first, and counts pre-existing findings in one line instead of
+  listing them.
 - An incomplete review whose ask step failed no longer says "2 of 0
   questions not answered". It says the ask step failed and on how many
   chunks. An ask step that never ran (budget) now gets a warning line too.

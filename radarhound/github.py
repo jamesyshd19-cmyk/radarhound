@@ -197,8 +197,26 @@ def _short_range(rng):
 
 
 def comment_body(payload, repo=None, head_sha=None):
-    """The PR comment: a summary line, then one block per finding."""
-    findings = list(payload.get("findings") or [])
+    """The PR comment: a summary line, then one block per finding.
+
+    One block per group head, most severe first. Findings that were there
+    before the change are counted in one line and not listed: the comment
+    is about what the pull request introduced.
+    """
+    from . import output as output_mod
+
+    heads = [f for f in (payload.get("findings") or [])
+             if isinstance(f, dict)
+             and ("group" not in f or f.get("group_head"))]
+    findings = [f for f in heads if not output_mod._head_is_preexisting(f)]
+    older = len(heads) - len(findings)
+    order = ["Critical", "Major", "Minor", "Trivial", "Nitpick"]
+
+    def _severity(finding):
+        return output_mod._shown_severity(finding) or "Minor"
+
+    findings.sort(key=lambda f: order.index(_severity(f))
+                  if _severity(f) in order else len(order))
     status = payload.get("status") or "reviewed"
     lines = [COMMENT_MARKER, "## Radarhound review", ""]
     rng = _short_range(payload.get("range"))
@@ -216,13 +234,21 @@ def comment_body(payload, repo=None, head_sha=None):
     else:
         counts = {}
         for finding in findings:
-            sev = finding.get("severity") or "Minor"
+            sev = _severity(finding)
             counts[sev] = counts.get(sev, 0) + 1
-        order = ["Critical", "Major", "Minor", "Trivial", "Nitpick"]
         summary = ", ".join(
-            "%d %s" % (counts[sev], sev) for sev in order if sev in counts)
+            "%d %s" % (counts[sev], sev)
+            for sev in order + sorted(set(counts) - set(order))
+            if sev in counts)
         lines.append("%d finding%s in `%s`: %s." % (
             len(findings), "" if len(findings) == 1 else "s", rng, summary))
+    if older and status != "skipped":
+        lines.append("")
+        lines.append("%d problem%s that %s there before this change %s not "
+                     "listed here; see the full report." % (
+                         older, "" if older == 1 else "s",
+                         "was" if older == 1 else "were",
+                         "is" if older == 1 else "are"))
     if payload.get("scope_choice") == "latest":
         lines.append("")
         lines.append("Only the commits since the last review were checked "
@@ -242,9 +268,11 @@ def comment_body(payload, repo=None, head_sha=None):
                 location, repo, head_sha, finding.get("file"), anchor)
         else:
             location = "`%s`" % location
-        block = ["", "### %s: %s" % (finding.get("severity", ""),
+        similar = len(finding.get("also") or [])
+        block = ["", "### %s: %s" % (_severity(finding),
                                       finding.get("title", "")),
-                 location, "", str(finding.get("body", "")).strip()]
+                 location + (" (+%d similar)" % similar if similar else ""),
+                 "", str(finding.get("body", "")).strip()]
         if finding.get("trigger"):
             block += ["", "**Trigger:** %s" % str(finding["trigger"]).strip()]
         block.append("<!-- radarhound fp=%s -->" % finding.get("fp", ""))

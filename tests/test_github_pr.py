@@ -359,6 +359,50 @@ class CommentBodyTest(unittest.TestCase):
         self.assertEqual(body.count("### Minor: T"),
                          body.count("<!-- radarhound fp="))
 
+    def test_group_heads_only_and_pre_existing_counted_not_listed(self):
+        def finding(title, severity, **extra):
+            item = {"severity": severity, "title": title, "file": "f.py",
+                    "line_start": 1, "line_end": 1, "body": "Body.",
+                    "fp": title, "origin": "introduced"}
+            item.update(extra)
+            return item
+
+        payload = {"id": "r1", "range": "a..b", "status": "reviewed",
+                   "findings": [
+                       finding("Small thing", "Minor"),
+                       finding("Leak", "Major", group=1, group_head=True,
+                               group_severity="Major",
+                               also=[{"title": "Leak again",
+                                      "origin": "introduced"}]),
+                       finding("Leak again", "Major", group=1),
+                       finding("Old bug", "Critical", origin="pre-existing"),
+                       finding("Old test bug", "Major", kind="test",
+                               origin="pre-existing"),
+                   ]}
+        body = github_mod.comment_body(payload)
+        self.assertIn("2 findings in `a..b`: 1 Major, 1 Minor.", body)
+        self.assertIn("2 problems that were there before this change are "
+                      "not listed here", body)
+        self.assertNotIn("Old bug", body)
+        self.assertNotIn("Old test bug", body)
+        self.assertNotIn("### Major: Leak again", body)
+        self.assertIn("`f.py:1` (+1 similar)", body)
+        # Most severe first, so a cut drops the least severe.
+        self.assertLess(body.index("### Major: Leak"),
+                        body.index("### Minor: Small thing"))
+
+    def test_only_pre_existing_findings_reads_as_no_findings(self):
+        payload = {"id": "r1", "range": "a..b", "status": "reviewed",
+                   "findings": [{"severity": "Major", "title": "Old bug",
+                                 "file": "f.py", "line_start": 1,
+                                 "body": "Body.", "fp": "x",
+                                 "origin": "pre-existing"}]}
+        body = github_mod.comment_body(payload)
+        self.assertIn("No findings in `a..b`.", body)
+        self.assertIn("1 problem that was there before this change is not "
+                      "listed here", body)
+        self.assertNotIn("###", body)
+
 
 if __name__ == "__main__":
     unittest.main()

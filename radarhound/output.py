@@ -1018,7 +1018,11 @@ def render_markdown(payload, chunks, scope):
                 continue
         elif "kind" in finding and finding["kind"] != "code":
             continue
-        if _is_code_finding(finding) and _head_is_preexisting(finding):
+        # A serious test finding that was there before the change belongs
+        # with the other pre-existing ones: the severity headings count
+        # only what the change introduced.
+        if _head_is_preexisting(finding) and (
+                _is_code_finding(finding) or finding.get("kind") == "test"):
             pre_existing.append(finding)
             continue
         by_severity.setdefault(_shown_sev, []).append(finding)
