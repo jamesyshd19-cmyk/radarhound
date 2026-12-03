@@ -763,28 +763,26 @@ def _fetch_gitlab_mr(cfg, mr, client):
             mr_data.get("source_branch") or "", client)
 
 
-def _pr_has_own_comment(client, repo, number):
-    """True when the signed-in user's Radarhound comment is on the PR.
+def _post_pr_review(client, repo, number, payload, head_sha):
+    """Post or update the PR comment. Returns (url, error); never raises.
 
-    A failed lookup counts as "no comment": the caller then tries to
-    post, and that attempt reports the error.
+    A review of only the latest push adds its own comment and never edits
+    the whole-PR one, whose findings may still apply; with nothing new to
+    say it posts nothing.
     """
     from . import github as github_mod
 
-    try:
-        return github_mod._find_own_comment(client, repo, number) is not None
-    except github_mod.GhError:
-        return False
-
-
-def _post_pr_review(client, repo, number, payload, head_sha):
-    """Post or update the PR comment. Returns (url, error); never raises."""
-    from . import github as github_mod
-
+    partial = github_mod.is_partial(payload)
+    if partial and not github_mod.has_news(payload):
+        print("radarhound: nothing new in the latest commits; nothing was "
+              "posted on pull request #%d, and earlier comments stay as "
+              "they are" % number, file=sys.stderr)
+        return None, None
     try:
         url, updated = github_mod.post_review(
             client, repo, number,
-            github_mod.comment_body(payload, repo, head_sha))
+            github_mod.comment_body(payload, repo, head_sha),
+            partial=partial)
     except github_mod.GhError as exc:
         print("radarhound: the review is saved, but posting it to pull "
               "request #%d failed: %s" % (number, exc), file=sys.stderr)
@@ -1927,18 +1925,11 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         print(decision.reason)
         print(str(md_path))
         _skip_posted, _skip_post_error = None, None
-        if (post and pr_number is not None and scope.incremental
-                and _pr_has_own_comment(client, pr_repo, pr_number)):
-            # Only the newest commits were looked at (--scope latest) and
-            # they hold nothing to review. Posting would replace a comment
-            # whose findings still apply to the pull request. Without a
-            # comment there is nothing to keep, and the branch below posts.
-            print("radarhound: nothing new to review; the comment on pull "
-                  "request #%d was left as it is" % pr_number,
-                  file=sys.stderr)
-        elif post and pr_number is not None:
-            # A skipped review still answers on the pull request, so the
-            # author is not left waiting for a comment that never comes.
+        if post and pr_number is not None:
+            # A skipped review of the whole pull request still answers on
+            # it, so the author is not left waiting for a comment that
+            # never comes. A skipped look at only the latest push posts
+            # nothing (see _post_pr_review).
             _skip_posted, _skip_post_error = _post_pr_review(
                 client, pr_repo, pr_number, payload, scope.head_sha)
         elif post:
@@ -2270,7 +2261,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         # failed ask call is retried on the next hunt engine, so the
         # engine chosen before the run is not always the one that asked.
         _ask_used = _stage_engines(calls_file, review_id, "ask")
-        payload["engines"]["ask"] = "+".join(_ask_used) or ask_name
+        # Empty when no ask call succeeded; the header then says "none".
+        payload["engines"]["ask"] = "+".join(_ask_used)
         _ask_others = [name for name in _ask_used if name != ask_name]
         if _ask_others:
             _engine_notes.append(

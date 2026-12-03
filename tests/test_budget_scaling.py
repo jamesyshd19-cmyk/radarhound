@@ -319,6 +319,21 @@ class IncompleteWarningTest(unittest.TestCase):
             "(engine failures). This is not a clean result.",
         )
 
+    def test_header_says_none_when_no_ask_call_succeeded(self):
+        payload, chunks, scope = _payload(
+            status="incomplete", hunt_mode="questions",
+            hunt_failures=[{"chunk": 1}, {"chunk": 2}],
+            probe_failures=[], probe_skipped=[], questions=[])
+        payload["engines"]["ask"] = ""
+        text = output_mod.render_markdown(payload, chunks, scope)
+        self.assertIn("Engines: hunt=fake verify=fake ask=none ", text)
+        payload["engines"]["ask"] = "opus+sonnet"
+        text = output_mod.render_markdown(payload, chunks, scope)
+        self.assertIn("Engines: hunt=fake verify=fake ask=opus+sonnet ", text)
+        del payload["engines"]["ask"]
+        text = output_mod.render_markdown(payload, chunks, scope)
+        self.assertIn("Engines: hunt=fake verify=fake Minutes", text)
+
     def test_ask_step_that_never_ran_is_named(self):
         # Skipped ask calls (budget) used to give no warning line at all.
         payload, _chunks, _scope = _payload(

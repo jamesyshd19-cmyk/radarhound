@@ -71,7 +71,8 @@ def build_parser():
                         help="review GitLab MR N (needs glab)")
     review.add_argument("--post", action="store_true",
                         help="with --pr: post the review as one comment on the pull request "
-                             "(a later --post edits it); with --mr: print the glab calls only")
+                             "(a later --post edits it; with --scope latest it adds a comment "
+                             "for the new commits instead); with --mr: print the glab calls only")
     review.add_argument("--title", default=None,
                         help="MR title for local reviews (before an MR exists)")
     review.add_argument("--description-file", default=None,

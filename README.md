@@ -108,6 +108,7 @@ rh review --scope latest       # only what changed since the last review
 rh review --mode scout         # material findings only (default: hound, everything real)
 rh review --pr 42              # review GitHub pull request 42 (fetches it if needed)
 rh review --pr 42 --post       # ...and post the review as one comment on the PR
+rh review --pr 42 --post --scope latest   # after a push: a new comment, only if it found something
 rh review --mr 123             # review GitLab merge request 123
 rh follow --source origin --branch my-branch   # review every new push
 rh feedback <fingerprint> decline --reason "by design"

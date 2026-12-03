@@ -20,7 +20,7 @@ change behaviour.
   .git/worktrees/wt/commondir`.
 - The report header names the engines that really answered, taken from the
   call log: `hunt=` for the hunt step and, in questions mode, `ask=` for the
-  ask step. When `ask_engine` or `triage_engine` could not be used, or calls
+  ask step (`ask=none` when no ask call succeeded). When `ask_engine` or `triage_engine` could not be used, or calls
   moved to the next engine after failures, an `Engine note:` line says why
   and names the `rh canary` call that fixes it. Before, only the terminal
   said so.
@@ -36,8 +36,11 @@ change behaviour.
 - `rh review --pr N --post` on a pull request with nothing to review (docs
   only, for example) now posts a short comment that says so. Before, it
   posted nothing and did not say why.
-- With `--scope latest`, a push that holds nothing to review leaves the
-  posted comment as it is, so earlier findings stay visible.
+- `rh review --pr N --post --scope latest` no longer edits the comment of the
+  whole pull request, whose findings may still apply. A review of the latest
+  push adds a comment of its own when it found something, and posts nothing
+  otherwise. Before, "No findings" for the newest commits could replace
+  findings from earlier ones.
 - An incomplete review's posted comment says what was not checked and why.
 - The posted comment shows short commit ids, and a comment without findings
   no longer renders its summary line as a heading.

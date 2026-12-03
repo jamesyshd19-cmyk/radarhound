@@ -9,6 +9,10 @@ fetched from ``origin`` as ``pull/<n>/head``.
 ``--post`` writes one comment on the pull request. A later ``--post`` on
 the same PR edits that comment instead of adding another; the comment is
 found by its marker.
+
+A review of only the newest commits (``--scope latest``) never touches
+that comment: its findings may still apply. It adds a comment of its own
+when it has something to say, and posts nothing otherwise.
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ import sys
 import time
 
 COMMENT_MARKER = "<!-- radarhound review -->"
+# A different text on purpose: neither marker is part of the other.
+LATEST_MARKER = "<!-- radarhound latest push -->"
 _MAX_COMMENT_CHARS = 60000  # GitHub's limit is 65536
 
 
@@ -196,6 +202,30 @@ def _short_range(rng):
     return str(rng or "")
 
 
+def is_partial(payload):
+    """True when the review looked only at the commits since the last one."""
+    return (payload.get("scope_choice") == "latest"
+            and bool(payload.get("incremental")))
+
+
+def _shown_heads(payload):
+    """Group heads that the change introduced (what a comment lists)."""
+    from . import output as output_mod
+
+    heads = [f for f in (payload.get("findings") or [])
+             if isinstance(f, dict)
+             and ("group" not in f or f.get("group_head"))]
+    return heads, [f for f in heads if not output_mod._head_is_preexisting(f)]
+
+
+def has_news(payload):
+    """True when a review of the latest push has something to post:
+    a finding, or a warning that it could not finish."""
+    if (payload.get("status") or "reviewed") not in ("reviewed", "skipped"):
+        return True
+    return bool(_shown_heads(payload)[1])
+
+
 def comment_body(payload, repo=None, head_sha=None):
     """The PR comment: a summary line, then one block per finding.
 
@@ -205,11 +235,9 @@ def comment_body(payload, repo=None, head_sha=None):
     """
     from . import output as output_mod
 
-    heads = [f for f in (payload.get("findings") or [])
-             if isinstance(f, dict)
-             and ("group" not in f or f.get("group_head"))]
-    findings = [f for f in heads if not output_mod._head_is_preexisting(f)]
+    heads, findings = _shown_heads(payload)
     older = len(heads) - len(findings)
+    partial = is_partial(payload)
     order = ["Critical", "Major", "Minor", "Trivial", "Nitpick"]
 
     def _severity(finding):
@@ -218,7 +246,10 @@ def comment_body(payload, repo=None, head_sha=None):
     findings.sort(key=lambda f: order.index(_severity(f))
                   if _severity(f) in order else len(order))
     status = payload.get("status") or "reviewed"
-    lines = [COMMENT_MARKER, "## Radarhound review", ""]
+    if partial:
+        lines = [LATEST_MARKER, "## Radarhound review of the latest push", ""]
+    else:
+        lines = [COMMENT_MARKER, "## Radarhound review", ""]
     rng = _short_range(payload.get("range"))
     if status == "skipped":
         reason = str((payload.get("decision") or {}).get("reason") or "")
@@ -249,10 +280,11 @@ def comment_body(payload, repo=None, head_sha=None):
                          older, "" if older == 1 else "s",
                          "was" if older == 1 else "were",
                          "is" if older == 1 else "are"))
-    if payload.get("scope_choice") == "latest":
+    if partial:
         lines.append("")
         lines.append("Only the commits since the last review were checked "
-                     "(`--scope latest`).")
+                     "(`--scope latest`). Findings in earlier comments are "
+                     "not repeated here.")
     if status not in ("reviewed", "skipped"):
         # The report's own first line says what was not checked and why
         # (a failed ask step, a spent budget, a computer that slept).
@@ -315,7 +347,7 @@ def _viewer(client):
 
 
 def _find_own_comment(client, repo, number):
-    """The signed-in user's Radarhound comment on the PR, if any.
+    """The signed-in user's whole-PR Radarhound comment, if any.
 
     A comment by anyone else is never edited, even when it carries the
     marker (someone may have quoted it).
@@ -339,9 +371,14 @@ def _find_own_comment(client, repo, number):
     return None
 
 
-def post_review(client, repo, number, body):
-    """Create or update the Radarhound comment. Returns (url, updated)."""
-    existing = _find_own_comment(client, repo, number)
+def post_review(client, repo, number, body, partial=False):
+    """Create or update the Radarhound comment. Returns (url, updated).
+
+    The whole-PR comment is edited in place. A review of the latest push
+    (``partial``) always gets a new comment of its own. It cannot be
+    posted twice: once it is saved, a second run finds no newer commits.
+    """
+    existing = None if partial else _find_own_comment(client, repo, number)
     if existing and existing.get("id"):
         data = client.api("repos/%s/issues/comments/%s" % (repo, existing["id"]),
                           method="PATCH", fields={"body": body})
@@ -353,11 +390,14 @@ def post_review(client, repo, number, body):
 
 __all__ = [
     "COMMENT_MARKER",
+    "LATEST_MARKER",
     "GhClient",
     "GhError",
     "comment_body",
     "ensure_commits",
     "fetch_pr",
+    "has_news",
+    "is_partial",
     "post_review",
     "repo_or_exit",
     "resolve_pr",

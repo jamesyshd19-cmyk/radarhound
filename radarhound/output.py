@@ -585,9 +585,9 @@ def render_markdown(payload, chunks, scope):
     _engines_text = "hunt=%s verify=%s" % (
         payload["engines"].get("hunt", "?"),
         payload["engines"].get("verify", "?"))
-    if payload["engines"].get("ask"):
-        # Questions mode: the engine the ask step really ran on.
-        _engines_text += " ask=%s" % payload["engines"]["ask"]
+    if "ask" in payload["engines"]:
+        # Questions mode: the engines whose ask calls succeeded.
+        _engines_text += " ask=%s" % (payload["engines"]["ask"] or "none")
     header_line = ("Files: %d Depth: %s Engines: %s Minutes: %.1f Calls: %d" % (
         len(payload["files"]),
         payload["decision"]["depth"],

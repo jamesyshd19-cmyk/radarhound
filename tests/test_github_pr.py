@@ -203,47 +203,68 @@ class PullRequestReviewTest(unittest.TestCase):
         self.assertEqual(len(client.comments), 1)
         self.assertIn("Leak on error", client.comments[0]["body"])
 
-    def test_a_docs_only_push_with_scope_latest_keeps_the_comment(self):
-        # The first review posted findings that still apply; a later push
-        # with nothing to review must not replace them with "Nothing to
-        # review".
-        client = FakeGh(self._pr())
-        self._review(client, post=True)
+    def _push(self, name, text):
         _git(self.repo, "checkout", "feat-pr")
-        (self.repo / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
-        _git(self.repo, "add", "NOTES.md")
-        _git(self.repo, "commit", "-m", "docs push")
+        (self.repo / name).write_text(text, encoding="utf-8")
+        _git(self.repo, "add", name)
+        _git(self.repo, "commit", "-m", "push " + name)
         self.head = _git(self.repo, "rev-parse", "HEAD").strip()
         _git(self.repo, "checkout", "main")
+
+    def test_a_latest_push_with_nothing_to_review_posts_nothing(self):
+        # The first review posted findings that still apply; a later look
+        # at only the newest commits must never replace them.
+        client = FakeGh(self._pr())
+        self._review(client, post=True)
+        first = client.comments[0]["body"]
+        self._push("NOTES.md", "# Notes")
         client.pr_data = self._pr()
         info, err = self._review(client, post=True, scope_choice="latest")
-        self.assertEqual(len(client.comments), 1)
-        self.assertIn("Leak on error", client.comments[0]["body"])
-        self.assertNotIn("Nothing to review", client.comments[0]["body"])
-        self.assertIn("the comment on pull request #7 was left as it is", err)
+        self.assertEqual([c["body"] for c in client.comments], [first])
+        self.assertIn("nothing was posted on pull request #7", err)
         self.assertIsNone(info["posted_url"])
         self.assertIsNone(info["post_error"])
 
-    def test_a_docs_only_push_with_scope_latest_posts_when_no_comment(self):
-        # An earlier review without --post left state but no comment, so
-        # there is nothing to keep: the author still gets an answer.
+    def test_a_latest_push_without_findings_posts_nothing(self):
+        # A code push that is reviewed and clean: "No findings" for the
+        # new commits must not wipe the findings of the earlier ones.
         client = FakeGh(self._pr())
-        self._review(client)
-        self.assertFalse(client.comments)
-        _git(self.repo, "checkout", "feat-pr")
-        (self.repo / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
-        _git(self.repo, "add", "NOTES.md")
-        _git(self.repo, "commit", "-m", "docs push")
-        self.head = _git(self.repo, "rev-parse", "HEAD").strip()
-        _git(self.repo, "checkout", "main")
+        self._review(client, post=True)
+        first = client.comments[0]["body"]
+        self._push("more.py", "y = 2")
+        client.pr_data = self._pr()
+        info, err = self._review(client, post=True, scope_choice="latest",
+                                 finding=False)
+        self.assertTrue(info["scope"].incremental)
+        self.assertEqual([c["body"] for c in client.comments], [first])
+        self.assertIn("nothing was posted on pull request #7", err)
+
+    def test_a_latest_push_with_findings_gets_its_own_comment(self):
+        client = FakeGh(self._pr())
+        self._review(client, post=True)
+        first = client.comments[0]["body"]
+        self._push("more.py", "y = 2")
         client.pr_data = self._pr()
         info, err = self._review(client, post=True, scope_choice="latest")
-        self.assertEqual(len(client.comments), 1)
-        self.assertIn("Nothing to review", client.comments[0]["body"])
+        self.assertEqual(len(client.comments), 2)
+        self.assertEqual(client.comments[0]["body"], first)
+        second = client.comments[1]["body"]
+        self.assertIn(github_mod.LATEST_MARKER, second)
+        self.assertNotIn(github_mod.COMMENT_MARKER, second)
+        self.assertIn("## Radarhound review of the latest push", second)
         self.assertIn("Only the commits since the last review were checked",
-                      client.comments[0]["body"])
-        self.assertNotIn("left as it is", err)
-        self.assertEqual(info["posted_url"], client.comments[0]["html_url"])
+                      second)
+        self.assertIn("posted the review comment", err)
+        # Running it again finds no newer commits: no third comment.
+        _info2, err2 = self._review(client, post=True, scope_choice="latest")
+        self.assertEqual(len(client.comments), 2)
+        self.assertIn("nothing was posted on pull request #7", err2)
+        # A whole-PR post still edits the first comment, not the second.
+        self._review(client, post=True, again=True, finding=False,
+                     scope_choice="mr")
+        self.assertEqual(len(client.comments), 2)
+        self.assertIn("No findings", client.comments[0]["body"])
+        self.assertEqual(client.comments[1]["body"], second)
 
     def test_post_of_an_already_reviewed_range_posts_that_review(self):
         client = FakeGh(self._pr())
