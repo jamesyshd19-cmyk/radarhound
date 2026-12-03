@@ -106,6 +106,19 @@ class MrFetchTest(unittest.TestCase):
         self.assertEqual(gitlab_mod._fetch_remote(self.repo, "group/other"),
                          "origin")
 
+    def test_a_base_the_server_will_not_serve_is_named(self):
+        from radarhound import gitlab as gitlab_mod
+
+        missing_base = "ab" * 20
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+            gitlab_mod.ensure_mr_commits(
+                self.repo, "group/sub", 10, missing_base, self.head)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("the base commit %s of MR !10 could not be fetched"
+                      % missing_base, err.getvalue())
+        self.assertNotIn("force-push", err.getvalue())
+
 class StaleBaseTest(unittest.TestCase):
     """The base is behind the same branch on another remote (#40)."""
 

@@ -169,20 +169,28 @@ def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True):
         print("radarhound: could not fetch MR !%d from %s: %s"
               % (number, remote, exc), file=sys.stderr)
         raise SystemExit(2)
+    base_error = None
     if not _has_commit(root, base_sha):
-        # Not every server serves a commit by id; the check below says
-        # so when this fetch did not bring the base either.
+        # Not every server serves a commit by id; keep the reason for the
+        # message below.
         try:
             gitutil.run(["fetch", "--quiet", "--no-tags", remote, base_sha],
                         cwd=str(root))
-        except gitutil.GitError:
-            pass
+        except gitutil.GitError as exc:
+            base_error = (str(exc).strip().splitlines() or ["fetch failed"])[0]
     for sha in wanted:
         if not _has_commit(root, sha):
-            print("radarhound: commit %s of MR !%d is not on %s; the merge "
-                  "request probably changed (a force-push) while it was "
-                  "read. Run the review again." % (sha, number, remote),
-                  file=sys.stderr)
+            if sha == base_sha and base_error:
+                print("radarhound: the base commit %s of MR !%d could not be "
+                      "fetched from %s (%s); fetch the target branch, then "
+                      "run the review again" % (sha, number, remote,
+                                                base_error),
+                      file=sys.stderr)
+            else:
+                print("radarhound: commit %s of MR !%d is not on %s; the "
+                      "merge request probably changed (a force-push) while "
+                      "it was read. Run the review again."
+                      % (sha, number, remote), file=sys.stderr)
             raise SystemExit(2)
 
 
