@@ -80,7 +80,12 @@ def propose_call(finding):
 
 def added_lines(diff_text):
     """Line numbers (new side) that a unified diff adds."""
-    added = set()
+    return set(_added_line_map(diff_text))
+
+
+def _added_line_map(diff_text):
+    """{line number (new side): text} of the lines a unified diff adds."""
+    added = {}
     line_no = None
     # Split on newlines only: a form feed or a Unicode separator inside a
     # source line must not start a new one.
@@ -95,7 +100,7 @@ def added_lines(diff_text):
         if line_no is None:
             continue
         if line.startswith("+"):
-            added.add(line_no)
+            added[line_no] = line[1:]
             line_no += 1
         elif line.startswith("-"):
             continue
@@ -156,6 +161,21 @@ def correct_origins(findings, scope, diff_text_by_file):
                 new_files.add(str(item.path))
     added_by_file = {}
     corrected = 0
+
+    def _cited(finding, path):
+        """The cited line numbers, or None when they cannot be read."""
+        try:
+            start = int(finding.get("line_start") or 0)
+            end = int(finding.get("line_end") or start)
+        except (TypeError, ValueError):
+            return None
+        end = max(start, end)
+        if path not in added_by_file:
+            added_by_file[path] = _added_line_map(texts.get(path, ""))
+        if start < 1 or end - start + 1 > max(len(added_by_file[path]), 1):
+            return None
+        return range(start, end + 1)
+
     for finding in findings or []:
         if not isinstance(finding, dict):
             continue
@@ -164,22 +184,18 @@ def correct_origins(findings, scope, diff_text_by_file):
         path = str(finding.get("file") or "")
         if path in moved:
             continue
+        cited = _cited(finding, path)
+        added = added_by_file.get(path, {})
+        # Code carried over from a file this change deleted is old code,
+        # even in a file that is new.
+        if cited is not None and deleted_lines and any(
+                added.get(number, "").strip() in deleted_lines
+                for number in cited):
+            continue
         if path in new_files:
             why = "the file is new in this change"
         else:
-            if path not in added_by_file:
-                added_by_file[path] = added_lines(
-                    (diff_text_by_file or {}).get(path, ""))
-            try:
-                start = int(finding.get("line_start") or 0)
-                end = int(finding.get("line_end") or start)
-            except (TypeError, ValueError):
-                continue
-            end = max(start, end)
-            added = added_by_file[path]
-            if start < 1 or end - start + 1 > len(added):
-                continue
-            if not all(number in added for number in range(start, end + 1)):
+            if cited is None or not all(number in added for number in cited):
                 continue
             why = "every line it cites was added by this change"
         finding["origin"] = "introduced"
