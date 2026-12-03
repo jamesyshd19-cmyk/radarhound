@@ -266,6 +266,25 @@ class PullRequestReviewTest(unittest.TestCase):
         self.assertIn("No findings", client.comments[0]["body"])
         self.assertEqual(client.comments[1]["body"], second)
 
+    def test_a_saved_latest_push_review_is_not_posted_twice(self):
+        # If the state write after the post is lost, the next run finds
+        # the same range already reviewed. It must not add a copy.
+        client = FakeGh(self._pr())
+        self._review(client, post=True)
+        state_file = self.repo / ".radarhound" / "state.json"
+        before = state_file.read_text(encoding="utf-8")
+        self._push("more.py", "y = 2")
+        client.pr_data = self._pr()
+        self._review(client, post=True, scope_choice="latest")
+        self.assertEqual(len(client.comments), 2)
+        state_file.write_text(before, encoding="utf-8")
+        info, err = self._review(client, post=True, scope_choice="latest")
+        self.assertTrue(info.get("already_reviewed"))
+        self.assertEqual(len(client.comments), 2)
+        self.assertIn("it is not posted again", err)
+        self.assertIsNone(info["posted_url"])
+        self.assertIsNone(info["post_error"])
+
     def test_post_of_an_already_reviewed_range_posts_that_review(self):
         client = FakeGh(self._pr())
         self._review(client, scope_choice="mr")

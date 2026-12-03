@@ -763,6 +763,12 @@ def _fetch_gitlab_mr(cfg, mr, client):
             mr_data.get("source_branch") or "", client)
 
 
+def _is_partial_payload(payload):
+    from . import github as github_mod
+
+    return github_mod.is_partial(payload)
+
+
 def _post_pr_review(client, repo, number, payload, head_sha):
     """Post or update the PR comment. Returns (url, error); never raises.
 
@@ -775,8 +781,7 @@ def _post_pr_review(client, repo, number, payload, head_sha):
     partial = github_mod.is_partial(payload)
     if partial and not github_mod.has_news(payload):
         print("radarhound: nothing new in the latest commits; nothing was "
-              "posted on pull request #%d, and earlier comments stay as "
-              "they are" % number, file=sys.stderr)
+              "posted on pull request #%d" % number, file=sys.stderr)
         return None, None
     try:
         url, updated = github_mod.post_review(
@@ -1755,7 +1760,14 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                 break
         if _dup_match is not None:
             _dup_posted, _dup_post_error = None, None
-            if post and pr_number is not None:
+            if post and pr_number is not None and _is_partial_payload(
+                    _dup_match):
+                # A latest-push review always posts a NEW comment, so
+                # posting a saved one again would add a copy of it.
+                print("radarhound: this review of the latest push was "
+                      "saved before; it is not posted again",
+                      file=sys.stderr)
+            elif post and pr_number is not None:
                 _dup_posted, _dup_post_error = _post_pr_review(
                     client, pr_repo, pr_number, _dup_match, scope.head_sha)
             elif post:
