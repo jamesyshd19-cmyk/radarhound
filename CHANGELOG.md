@@ -6,6 +6,15 @@ change behaviour.
 
 ## Unreleased
 
+### Fixed
+
+- Reviews that run at the same time could still fail with `failed to read
+  .git/worktrees/<name>/commondir`. 0.1.3 removed one cause (a shared
+  worktree name) but not the other: git reads every worktree's files while it
+  adds one, and can find a file that another worktree command is still
+  writing. Worktree commands now run one at a time per repository, and that
+  error is tried again.
+
 ## [0.1.3] - 2026-12-03
 
 ### Added

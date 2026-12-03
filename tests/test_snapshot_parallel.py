@@ -4,8 +4,10 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from radarhound.snapshot import Snapshot
 
@@ -63,6 +65,85 @@ class SnapshotParallelTest(unittest.TestCase):
         for thread in threads:
             thread.join(timeout=120)
         self.assertEqual(errors, [])
+
+    def test_worktree_commands_never_overlap(self):
+        # git reads every other worktree's files while it adds one, and
+        # fails on a file that another add or remove is writing. Unique
+        # names do not prevent that; running one at a time does.
+        from radarhound import gitutil
+
+        real_run = gitutil.run
+        guard = threading.Lock()
+        state = {"active": 0, "most": 0, "seen": 0}
+
+        def counting_run(args, *rest, **kwargs):
+            if not args or args[0] != "worktree":
+                return real_run(args, *rest, **kwargs)
+            with guard:
+                state["active"] += 1
+                state["seen"] += 1
+                state["most"] = max(state["most"], state["active"])
+            try:
+                time.sleep(0.02)
+                return real_run(args, *rest, **kwargs)
+            finally:
+                with guard:
+                    state["active"] -= 1
+
+        errors = []
+        start = threading.Barrier(4)
+
+        def work():
+            try:
+                start.wait(timeout=30)
+                for _ in range(2):
+                    with Snapshot(self.repo, head="HEAD"):
+                        pass
+            except Exception as exc:
+                errors.append(repr(exc))
+
+        with mock.patch.object(gitutil, "run", counting_run):
+            threads = [threading.Thread(target=work) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=120)
+        self.assertEqual(errors, [])
+        self.assertEqual(state["seen"], 4 * 2 * 3)  # add, remove, prune
+        self.assertEqual(state["most"], 1)
+
+    def test_a_half_written_worktree_file_is_tried_again(self):
+        # The same collision with another process cannot be locked out
+        # here, so that error is retried.
+        from radarhound import gitutil
+
+        real_run = gitutil.run
+        calls = {"add": 0}
+
+        def flaky_run(args, *rest, **kwargs):
+            if list(args[:2]) == ["worktree", "add"]:
+                calls["add"] += 1
+                if calls["add"] == 1:
+                    raise gitutil.GitError(
+                        "git worktree add failed (exit 128)",
+                        stderr="fatal: failed to read .git/worktrees/"
+                               "wt-other/commondir: Undefined error: 0")
+            return real_run(args, *rest, **kwargs)
+
+        with mock.patch.object(gitutil, "run", flaky_run), \
+                mock.patch("time.sleep"):
+            with Snapshot(self.repo, head="HEAD") as path:
+                self.assertTrue((path / "file.txt").is_file())
+        self.assertEqual(calls["add"], 2)
+
+    def test_another_git_error_is_not_retried(self):
+        from radarhound import gitutil
+
+        with mock.patch("time.sleep") as slept:
+            with self.assertRaises(gitutil.GitError):
+                with Snapshot(self.repo, head="no-such-ref"):
+                    pass
+        slept.assert_not_called()
 
 
 if __name__ == "__main__":

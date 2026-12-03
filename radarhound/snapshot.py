@@ -12,7 +12,34 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import threading
 from pathlib import Path
+
+# ``git worktree add`` reads the bookkeeping files of every other worktree
+# of the repository, and can find one that another ``add`` or ``remove``
+# is writing at that moment ("failed to read .git/worktrees/<name>/
+# commondir"). So only one worktree command runs at a time per repository
+# in this process, and the same error from another process is retried.
+_LOCKS = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _worktree_lock(repo):
+    """The lock that serialises worktree commands for ``repo``."""
+    import os
+
+    key = os.path.normcase(os.path.realpath(str(repo)))
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = _LOCKS[key] = threading.Lock()
+        return lock
+
+
+def _is_transient(exc):
+    """A worktree error that goes away when the command is run again."""
+    text = ("%s %s" % (exc, getattr(exc, "stderr", ""))).lower()
+    return "lock" in text or "commondir" in text
 
 
 class Snapshot:
@@ -49,21 +76,20 @@ class Snapshot:
             attempts = 0
             while True:
                 try:
-                    gitutil.run(
-                        ["worktree", "add", "--detach",
-                         str(self._worktree), commit],
-                        cwd=self.repo,
-                    )
+                    with _worktree_lock(self.repo):
+                        gitutil.run(
+                            ["worktree", "add", "--detach",
+                             str(self._worktree), commit],
+                            cwd=self.repo,
+                        )
                     break
-                except Exception as exc:
-                    from .gitutil import GitError as _GitError
-
-                    text = "%s %s" % (
-                        str(exc), getattr(exc, "stderr", ""))
-                    if (isinstance(exc, _GitError)
-                            and "lock" in text.lower()
-                            and attempts < 3):
+                except gitutil.GitError as exc:
+                    if _is_transient(exc) and attempts < 3:
                         attempts += 1
+                        # A failed add can leave its folder behind; the
+                        # next try needs the path free again.
+                        shutil.rmtree(str(self._worktree),
+                                      ignore_errors=True)
                         time.sleep(1)
                         continue
                     raise
@@ -87,17 +113,19 @@ class Snapshot:
 
         try:
             if self._worktree is not None:
-                try:
-                    gitutil.run(
-                        ["worktree", "remove", "--force", str(self._worktree)],
-                        cwd=self.repo,
-                    )
-                except Exception:
-                    pass
-                try:
-                    gitutil.run(["worktree", "prune"], cwd=self.repo)
-                except Exception:
-                    pass
+                with _worktree_lock(self.repo):
+                    try:
+                        gitutil.run(
+                            ["worktree", "remove", "--force",
+                             str(self._worktree)],
+                            cwd=self.repo,
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        gitutil.run(["worktree", "prune"], cwd=self.repo)
+                    except Exception:
+                        pass
         finally:
             if self._tmpdir is not None:
                 shutil.rmtree(str(self._tmpdir), ignore_errors=True)
