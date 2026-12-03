@@ -136,6 +136,18 @@ def _fetch_remote(root, project):
     return "origin"
 
 
+def _safe_ref(name):
+    """``name`` when it is a plain branch name, else a placeholder.
+
+    The name comes from the API and is printed in a command to run; a
+    name with shell characters is never shown as one.
+    """
+    name = str(name or "")
+    if re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", name):
+        return name
+    return "<target branch>"
+
+
 def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True,
                       target_branch=""):
     """Fetch the MR's head (and base) when they are missing locally.
@@ -182,9 +194,14 @@ def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True,
             lines = [line.strip() for line in
                      (getattr(exc, "stderr", "") or str(exc)).splitlines()
                      if line.strip()]
-            base_error = lines[-1] if lines else "fetch failed"
-            if base_error.startswith("fatal: "):
-                base_error = base_error[len("fatal: "):]
+            # The first "error:" line names the cause; a later "fatal:"
+            # line is often only "the remote end hung up".
+            errors = [line for line in lines if line.startswith("error: ")]
+            base_error = (errors[0] if errors
+                          else (lines[-1] if lines else "fetch failed"))
+            for prefix in ("error: ", "fatal: "):
+                if base_error.startswith(prefix):
+                    base_error = base_error[len(prefix):]
     for sha in wanted:
         if not _has_commit(root, sha):
             if sha == base_sha and base_error:
@@ -194,7 +211,7 @@ def ensure_mr_commits(root, project, number, base_sha, head_sha, fetch=True,
                       "again; if the target branch was rewritten since the "
                       "MR was opened, rebase the MR" % (
                           sha, number, remote, base_error, remote,
-                          target_branch or "<target branch>"),
+                          _safe_ref(target_branch)),
                       file=sys.stderr)
             else:
                 print("radarhound: commit %s of MR !%d is not on %s; the "
