@@ -199,8 +199,8 @@ class ClassifyHistoryDocsTest(unittest.TestCase):
         engines = {"claude": _RaisingEngine()}
         calls_file = root / "calls.jsonl"
         with mock.patch(
-                "radarhound.canary.require_engine",
-                lambda *args, **kwargs: None):
+                "radarhound.canary.engine_ok",
+                lambda *args, **kwargs: (True, "")):
             with mock.patch(
                     "radarhound.doctype.signals",
                     return_value=(3, ["normative"])):

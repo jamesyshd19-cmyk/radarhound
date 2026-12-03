@@ -255,8 +255,13 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
         out.skip("Engine check skipped (--no-canary); run rh canary before the first review")
     else:
         out.line("  ... checking the review engines (one short model call each, about a minute)")
+        setup_cfg = config_mod.load(root)
+        # The shipped pair, and any other engine this project's config names.
+        engine_names = REVIEW_ENGINES + [
+            name for name in canary_mod.configured_engines(setup_cfg)
+            if name not in REVIEW_ENGINES]
         with _captured() as log:
-            results = canary_mod.run_canary(root, REVIEW_ENGINES, cfg=config_mod.load(root))
+            results = canary_mod.run_canary(root, engine_names, cfg=setup_cfg)
         failed = [name for name, entry in results.items()
                   if not (entry.get("find") and entry.get("write_blocked")
                           and entry.get("shell_blocked"))]
@@ -267,7 +272,7 @@ def run(agent=None, yes=False, canary=True, cwd=None, ask=input, stream=None):
             out.line("  Fix the engine (is claude signed in?), then run rh setup again.")
         else:
             out.ok("Engines checked: %s can read, cannot write, cannot run a shell"
-                   % " and ".join(REVIEW_ENGINES))
+                   % (", ".join(engine_names[:-1]) + " and " + engine_names[-1]))
             profile_ready = True
 
     if profile_ready:

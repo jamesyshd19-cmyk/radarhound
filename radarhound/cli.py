@@ -677,6 +677,7 @@ def _main_config(args):
         print("%s: %s -> %s (file)"
               % (key, config_mod._fmt_value(old_value),
                  config_mod._fmt_value(new_value)))
+        _warn_engine_without_canary(root, key, new_value)
         try:
             from . import slash as slash_mod
 
@@ -687,6 +688,36 @@ def _main_config(args):
         _maybe_refresh_page(root)
         return 0
     return 2
+
+
+def _warn_engine_without_canary(root, key, value):
+    """After ``rh config set`` of an engine key, say when an engine it
+    names has not passed ``rh canary``: a review would not use it."""
+    from . import canary as canary_mod
+
+    if key != "hunt_engines" and key not in canary_mod.ENGINE_KEYS:
+        return
+    names = value if isinstance(value, list) else [value]
+    try:
+        from . import config as config_mod
+
+        entries = canary_mod.read_canary(root)
+        cfg = config_mod.load(root)
+    except (Exception, SystemExit):
+        return
+    for name in names:
+        if not name:
+            continue
+        need_find = key in ("hunt_engines", "verify_engine")
+        try:
+            ok, _message = canary_mod.engine_ok(
+                entries, name, key, need_find, cfg=cfg)
+        except Exception:
+            ok = False
+        if not ok:
+            print("radarhound: %s has not passed its engine check, so "
+                  "reviews cannot use it yet. Run: rh canary %s"
+                  % (name, name), file=sys.stderr)
 
 
 def _maybe_refresh_page(root):

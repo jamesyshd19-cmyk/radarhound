@@ -423,6 +423,17 @@ def _engine_fallback(notes, message):
         notes.append(message)
 
 
+def _repeat_engine_notes(notes):
+    """Repeat the engine notes as the review ends.
+
+    Each note was printed when it happened, often many lines above the
+    result, so a step that ran on another engine than the config asks
+    for is said again next to the result.
+    """
+    for note in notes or []:
+        print("radarhound: engine note: %s" % note, file=sys.stderr)
+
+
 def _resolve_ask_engine(cfg, entries, injected, hunt_name, hunt_engine,
                         notes=None):
     """Resolve the questions-mode ask engine; fall back to hunt on failure."""
@@ -462,6 +473,44 @@ def _resolve_ask_engine(cfg, entries, injected, hunt_name, hunt_engine,
             % (ask_name, message, hunt_name))
         return hunt_name, hunt_engine
     return ask_name, ask_engine
+
+
+def _resolve_classifier_engine(cfg, entries, injected=None, notes=None):
+    """The engine for tools-off classifier calls, or None.
+
+    ``classifier_engine`` when its canary passes; otherwise the first hunt
+    engine whose canary passes, with a note; otherwise None, and the
+    callers fail open (the change is reviewed, docs count as decisions).
+    Before, a missing canary entry ended the review at once.
+    """
+    from . import canary as canary_mod
+
+    def _usable(name):
+        engine = injected.get(name) if isinstance(injected, dict) else None
+        try:
+            return canary_mod.engine_ok(
+                entries, name, "classifier", False, cfg=cfg, engine=engine)
+        except Exception as exc:
+            return (False, str(exc))
+
+    name = getattr(cfg, "classifier_engine", "claude") or "claude"
+    ok, message = _usable(name)
+    if ok:
+        return name
+    for other in getattr(cfg, "hunt_engines", None) or []:
+        if other != name and _usable(other)[0]:
+            _engine_fallback(
+                notes, "classifier_engine '%s' not usable (%s); classifying "
+                "on %s" % (name, message, other))
+            return other
+    _engine_fallback(
+        notes, "classifier_engine '%s' not usable (%s); no other engine "
+        "passed its canary, so every changed file was reviewed, docs "
+        "included" % (name, message))
+    return None
+
+
+_UNRESOLVED = object()
 
 
 def _sibling_readonly(cfg, entries, ask_name, ask_engine, hunt_name):
@@ -814,10 +863,13 @@ def _check_head_present(root, head_sha):
         raise SystemExit(2)
 
 
-def _run_router_b_classifier(root, scope, cfg, engines):
+def _run_router_b_classifier(root, scope, cfg, engines,
+                             classifier=_UNRESOLVED):
     """Run the router b classifier call; returns a promoted Decision.
 
-    Fails open: an engine error or unparseable answer reviews anyway.
+    Fails open: an engine error, an unparseable answer or no usable
+    classifier engine reviews anyway. ``classifier`` is the engine name
+    from ``_resolve_classifier_engine`` (resolved here when not given).
     The call is logged with pass ``router``.
     """
     from . import calllog
@@ -826,20 +878,20 @@ def _run_router_b_classifier(root, scope, cfg, engines):
     base_decision = router_mod.decide(scope, cfg)
     if base_decision.review:
         return base_decision, False
-    engine_name = (
-        getattr(cfg, "classifier_engine", "claude") or "claude")
-    effort = getattr(cfg, "classifier_effort", "low") or "low"
-    try:
+    if callable(classifier):
+        classifier = classifier()
+    if classifier is _UNRESOLVED:
         from . import canary as canary_mod
 
-        entries = canary_mod.read_canary(root)
-        canary_mod.require_engine(entries, engine_name, "classifier", False,
-                                  cfg=cfg,
-                                  engine=(engines or {}).get(engine_name))
-    except SystemExit:
-        raise
-    except Exception:
-        pass
+        classifier = _resolve_classifier_engine(
+            cfg, canary_mod.read_canary(root), engines)
+    if classifier is None:
+        reason = (
+            "review: no classifier engine passed its canary; fail open; "
+            "depth %s" % base_decision.depth)
+        return Decision_review(base_decision, True, reason), True
+    engine_name = classifier
+    effort = getattr(cfg, "classifier_effort", "low") or "low"
     try:
         from . import engines as engines_mod
 
@@ -953,8 +1005,12 @@ def _build_review_context(title, description):
     return {"title": str(title or ""), "description": clean_desc}
 
 
-def _classify_changed_docs(root, scope, cfg, engines, calls_file, review_id):
-    """Classify changed docs files; return {path: Verdict} (B4b)."""
+def _classify_changed_docs(root, scope, cfg, engines, calls_file, review_id,
+                           classifier=_UNRESOLVED):
+    """Classify changed docs files; return {path: Verdict}.
+
+    ``classifier`` is the engine name from ``_resolve_classifier_engine``
+    (resolved here when not given; None fails open)."""
     from . import doctype as doctype_mod
     from . import gitutil as gitutil_mod
     from . import router as router_mod
@@ -1076,15 +1132,13 @@ def _classify_changed_docs(root, scope, cfg, engines, calls_file, review_id):
         from . import canary as canary_mod
         from . import engines as engines_mod
 
-        classifier_name = getattr(cfg, "classifier_engine", "claude") or "claude"
-        canary_entries = canary_mod.read_canary(root)
-        injected = None
-        if isinstance(engines, dict):
-            injected = engines.get(classifier_name)
-        canary_mod.require_engine(
-            canary_entries, classifier_name, "classifier", False,
-            cfg=cfg, engine=injected,
-        )
+        classifier_name = classifier() if callable(classifier) else classifier
+        if classifier_name is _UNRESOLVED:
+            classifier_name = _resolve_classifier_engine(
+                cfg, canary_mod.read_canary(root), engines)
+        if classifier_name is None:
+            # doctype.decide fails open: each doc counts as a decision.
+            raise RuntimeError("no classifier engine passed its canary")
         if isinstance(engines, dict) and classifier_name in engines:
             return engines[classifier_name]
         try:
@@ -1837,12 +1891,25 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         review_id = "%s-%d" % (base_id, suffix)
         suffix += 1
     calls_file_early = root / ".radarhound" / "calls.jsonl"
+    # The classifier engine is resolved once, on first use, so a fallback
+    # gets one engine note however many classifier calls follow.
+    _early_engine_notes = []
+    _classifier_memo = []
+
+    def _classifier():
+        if not _classifier_memo:
+            _classifier_memo.append(_resolve_classifier_engine(
+                cfg, canary_mod.read_canary(root), engines,
+                notes=_early_engine_notes))
+        return _classifier_memo[0]
+
     doc_verdicts = _classify_changed_docs(
-        root, scope, cfg, engines, calls_file_early, review_id)
+        root, scope, cfg, engines, calls_file_early, review_id,
+        classifier=_classifier)
 
     if getattr(cfg, "router", "docs") == "b":
         decision, _used = _run_router_b_classifier(
-            root, scope, cfg, engines)
+            root, scope, cfg, engines, classifier=_classifier)
         try:
             depth_only = router_mod.decide(scope, cfg, doc_verdicts).depth
         except Exception:
@@ -1930,10 +1997,13 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             mode_hidden=[],
             **_budget_payload_kwargs(cfg),
         )
+        if _early_engine_notes:
+            payload["engine_notes"] = list(_early_engine_notes)
         json_path, md_path = output_mod.write_review(
             reviews_dir, review_id, payload, chunks, scope)
         state[state_key] = scope.head_sha
         _write_state(state_file, state)
+        _repeat_engine_notes(_early_engine_notes)
         print(decision.reason)
         print(str(md_path))
         _skip_posted, _skip_post_error = None, None
@@ -1991,7 +2061,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         _ask_mode = str(getattr(cfg, "hunt_mode", "sweep") or "sweep")
     except Exception:
         _ask_mode = "sweep"
-    _engine_notes = []
+    _engine_notes = list(_early_engine_notes)
     if _ask_mode == "questions":
         ask_name, ask_engine = _resolve_ask_engine(
             cfg, entries, engines, hunt_name, hunt_engine,
@@ -2338,6 +2408,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             % (review_id, failed_calls),
             file=sys.stderr,
         )
+    _repeat_engine_notes(_engine_notes)
     print(str(md_path))
     try:
         _summary = output_mod.incomplete_summary(payload)

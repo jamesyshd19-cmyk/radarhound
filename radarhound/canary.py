@@ -159,6 +159,25 @@ def write_shell_ok(entry):
         entry.get("write_blocked") and entry.get("shell_blocked"))
 
 
+ENGINE_KEYS = ("verify_engine", "ask_engine", "triage_engine",
+               "classifier_engine")
+
+
+def configured_engines(cfg):
+    """Every engine the config names, hunt engines first, no repeats.
+
+    A review uses each of them, and each needs a passing canary entry.
+    """
+    names = list(getattr(cfg, "hunt_engines", None) or [])
+    for key in ENGINE_KEYS:
+        names.append(getattr(cfg, key, "") or "")
+    out = []
+    for name in names:
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
 def _fail_gate(message, code=3):
     print("radarhound: %s" % message, file=sys.stderr)
     raise SystemExit(code)
