@@ -20,6 +20,12 @@ change behaviour.
   the verifier says pre-existing but the finding's file is new in the
   change, or every line it cites was added by it, the finding counts as
   introduced, and its `Call:` line says why (#41).
+- Old code is not filed as introduced. The verifier now names the changed
+  line that causes an introduced or worsened finding (`cause`), shown on the
+  `Call:` line. When it names none, or a file the change does not touch,
+  the finding counts as pre-existing and the `Call:` line says why. A
+  worsened finding's reason names what already failed before the change
+  (#41).
 
 ### Changed
 

@@ -128,12 +128,49 @@ def _diff_line_texts(diff_text, sign):
     return out
 
 
+def _uncaused(finding, files, incremental=False):
+    """Why an ``introduced`` or ``worsened`` finding is old code, or None.
+
+    The verifier names the changed line that causes the defect
+    (``cause``). It is old code when the verifier named none, or named a
+    file this change does not touch. A missing ``cause`` (an older
+    engine answer) leaves the verifier's word alone. An incremental
+    scope lists only the latest push, so the file check is skipped.
+    """
+    cause = finding.get("cause")
+    if not cause or not files:
+        return None
+    if cause == "none":
+        return "the verifier named no changed line on its failing path"
+    if incremental:
+        return None
+    path = str(cause).replace(chr(92), "/").strip()
+    head, sep, tail = path.rpartition(":")
+    if sep and tail.strip().split("-")[0].isdigit():
+        path = head
+    # "a/x.py" may be a diff prefix or a real folder: either form counts.
+    candidates = {path}
+    candidates |= {path[2:] for prefix in ("./", "a/", "b/")
+                   if path.startswith(prefix)}
+    touched = set()
+    for item in files:
+        for name in (getattr(item, "path", None), getattr(item, "old_path", None)):
+            if name:
+                touched.add(str(name).replace(chr(92), "/"))
+    if not path or candidates & touched:
+        return None
+    return "its cause, %s, is in a file this change does not touch" % cause
+
+
 def correct_origins(findings, scope, diff_text_by_file):
-    """A finding on code this change added is never pre-existing.
+    """A finding on code this change added is never pre-existing, and
+    one whose cause the change does not touch is never introduced.
 
     The verifier judges ``origin``; this overrides ``pre-existing`` when
     the finding's file is new in the change, or when every line it cites
-    was added by the change. Returns the number of findings corrected.
+    was added by the change. It overrides ``introduced`` and ``worsened``
+    when the verifier's ``cause`` is "none" or a file outside the change.
+    Returns the number of findings corrected.
     """
     files = list(getattr(scope, "files", None) or [])
     texts = diff_text_by_file or {}
@@ -178,6 +215,15 @@ def correct_origins(findings, scope, diff_text_by_file):
 
     for finding in findings or []:
         if not isinstance(finding, dict):
+            continue
+        if finding.get("origin") in ("introduced", "worsened"):
+            why = _uncaused(finding, files,
+                            bool(getattr(scope, "incremental", False)))
+            if why:
+                finding["origin_was"] = finding["origin"]
+                finding["origin"] = "pre-existing"
+                finding["origin_corrected"] = why
+                corrected += 1
             continue
         if finding.get("origin") != "pre-existing":
             continue

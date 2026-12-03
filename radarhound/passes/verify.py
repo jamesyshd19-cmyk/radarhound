@@ -32,6 +32,12 @@ VERDICT_INSTRUCTION = (
     " (introduced: the change adds the defect; worsened: it was there and "
     "the change makes it more likely or wider; pre-existing: identical "
     "before the change),"
+    ' "cause":"path:line" for introduced and worsened: a line this change '
+    "adds or removes on the failing path, which adds or widens the defect. "
+    "If no changed line is on the failing path, the origin is pre-existing; "
+    'if you cannot name one, write "cause":"none".'
+    " For worsened, why_call also names what already failed before the "
+    "change (the existing callers or paths),"
     ' "stakes":"money|stock|data|none",'
     " \"visible\":true (the user sees the failure: an error, a refusal, a "
     "wrong number on screen) or false (a silent wrong success or a silent "
@@ -160,6 +166,20 @@ def _norm_why_call(value):
     return text or None
 
 
+def _norm_cause(value):
+    """Return the ``path:line`` the verifier blames on the change,
+    ``"none"`` when it named none, or None when it did not answer."""
+    if value is None:
+        return None
+    try:
+        text = str(value).strip().replace("\\", "/")
+    except Exception:
+        return None
+    if text.lower() in ("", "none", "null", "n/a", "-"):
+        return "none"
+    return text
+
+
 def _verdict_lines(text):
     """Return ``by_index`` of verdict dicts decoded from ``text``."""
     by_index = {}
@@ -193,6 +213,7 @@ def _verdict_lines(text):
                 str(item).replace("\\", "/").strip() for item in evidence
             ],
             "origin": _norm_choice(obj.get("origin"), ORIGINS),
+            "cause": _norm_cause(obj.get("cause")),
             "stakes": _norm_choice(obj.get("stakes"), STAKES),
             "visible": _norm_visible(obj.get("visible")),
             "likelihood": _norm_choice(obj.get("likelihood"), LIKELIHOODS),
@@ -221,6 +242,7 @@ def parse_verdicts(text, count):
                 "why": "no verdict returned",
                 "evidence": [],
                 "origin": None,
+                "cause": None,
                 "stakes": None,
                 "visible": None,
                 "likelihood": None,
@@ -299,6 +321,8 @@ def _split_verdict(finding, verdict):
         if verdict["why"]:
             clean["unsure_why"] = verdict["why"]
     clean["origin"] = verdict.get("origin")
+    if verdict.get("cause") is not None:
+        clean["cause"] = verdict.get("cause")
     clean["stakes"] = verdict.get("stakes")
     clean["visible"] = verdict.get("visible")
     clean["likelihood"] = verdict.get("likelihood")

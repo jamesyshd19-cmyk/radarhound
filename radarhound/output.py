@@ -163,9 +163,16 @@ def _call_line(finding):
             corrected = finding.get("origin_corrected")
         except Exception:
             corrected = None
+        try:
+            was = finding.get("origin_was") or "pre-existing"
+            cause = finding.get("cause")
+        except Exception:
+            was, cause = "pre-existing", None
         if corrected:
-            # The verifier said pre-existing; the diff says otherwise.
-            parts.append("%s (not pre-existing: %s)" % (origin, corrected))
+            # The verifier said otherwise; the diff decides.
+            parts.append("%s (not %s: %s)" % (origin, was, corrected))
+        elif origin in ("introduced", "worsened") and cause and cause != "none":
+            parts.append("%s (cause %s)" % (origin, cause))
         else:
             parts.append(str(origin))
     if stakes:

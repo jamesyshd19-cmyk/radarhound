@@ -184,5 +184,67 @@ class ReviewFindingsTest(unittest.TestCase):
             [finding], _scope(), {"a.py": DIFF}), 0)
 
 
+class UncausedTest(unittest.TestCase):
+    """Old code is not filed as introduced (#41, the other half)."""
+
+    def _finding(self, origin, cause):
+        finding = {"file": "a.py", "line_start": 1, "line_end": 1,
+                   "origin": origin}
+        if cause is not None:
+            finding["cause"] = cause
+        return finding
+
+    def test_no_cause_or_an_untouched_file_means_pre_existing(self):
+        none = self._finding("introduced", "none")
+        elsewhere = self._finding("worsened", "runner/queue.py:40")
+        inside = self._finding("introduced", "a.py:2")
+        prefixed = self._finding("introduced", "b/new.py:3")
+        unanswered = self._finding("introduced", None)
+        count = findings_mod.correct_origins(
+            [none, elsewhere, inside, prefixed, unanswered], _scope(),
+            {"a.py": DIFF})
+        self.assertEqual(count, 2)
+        self.assertEqual(none["origin"], "pre-existing")
+        self.assertIn("no changed line", none["origin_corrected"])
+        self.assertEqual(elsewhere["origin"], "pre-existing")
+        self.assertEqual(elsewhere["origin_was"], "worsened")
+        self.assertIn("runner/queue.py:40", elsewhere["origin_corrected"])
+        for kept in (inside, prefixed, unanswered):
+            self.assertNotEqual(kept["origin"], "pre-existing")
+        self.assertIn("pre-existing (not worsened: its cause",
+                      output_mod._call_line(elsewhere))
+        self.assertIn("introduced (cause a.py:2)",
+                      output_mod._call_line(inside))
+
+    def test_an_incremental_scope_skips_the_file_check(self):
+        scope = _scope()
+        scope.incremental = True
+        elsewhere = self._finding("introduced", "earlier.py:5")
+        none = self._finding("introduced", "none")
+        self.assertEqual(findings_mod.correct_origins(
+            [elsewhere, none], scope, {"a.py": DIFF}), 1)
+        self.assertEqual(elsewhere["origin"], "introduced")
+        self.assertEqual(none["origin"], "pre-existing")
+
+
+class VerifyCauseTest(unittest.TestCase):
+    def test_cause_is_parsed_and_kept(self):
+        from radarhound.passes import verify as verify_mod
+        text = ('{"index":0,"verdict":"CONFIRMED","why":"x","evidence":[],'
+                '"origin":"introduced","cause":"src\\\\a.py:3"}\n'
+                '{"index":1,"verdict":"CONFIRMED","why":"y","evidence":[],'
+                '"origin":"worsened","cause":""}\n'
+                '{"index":2,"verdict":"CONFIRMED","why":"z","evidence":[],'
+                '"origin":"introduced"}\n')
+        verdicts = verify_mod.parse_verdicts(text, 3)
+        self.assertEqual([v["cause"] for v in verdicts],
+                         ["src/a.py:3", "none", None])
+        kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[0])
+        self.assertEqual(clean["cause"], "src/a.py:3")
+        kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[2])
+        self.assertNotIn("cause", clean)
+        self.assertIn('"cause":"path:line"', verify_mod.VERDICT_INSTRUCTION)
+
+
 if __name__ == "__main__":
     unittest.main()
