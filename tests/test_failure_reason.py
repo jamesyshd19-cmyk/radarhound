@@ -97,7 +97,7 @@ class IncompleteWarningHintTest(unittest.TestCase):
         finally:
             output_mod.incomplete_summary = original
         self.assertIn("last: timed out", line)
-        self.assertIn("calls.jsonl; fix the cause", line)
+        self.assertIn("calls.jsonl (with the engine", line)
         output_mod.incomplete_summary = lambda record: (
             3, 9, "questions", "engine failing: 3 calls in a row failed", 0)
         try:
