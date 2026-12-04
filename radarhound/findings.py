@@ -152,8 +152,12 @@ def _uncaused(finding, files, incremental=False):
     if cause == "none":
         return ("the verifier named no changed line on its failing path, "
                 "and the change does not touch this file")
+    # Relabeling hides a finding, so an unclear cause keeps the verifier's
+    # word: any changed path named anywhere in it counts.
     path = _cause_path(cause)
     if not path or _is_touched(path, touched):
+        return None
+    if any(name in _norm_path(cause) for name in touched):
         return None
     return ("its cause, %s, is in a file this change does not touch, nor "
             "is this one" % cause)
@@ -167,7 +171,7 @@ def _cause_path(cause):
     """The path part of ``path:line``, ``path:12:5``, ``path#L12`` or
     ``path:12-15`` (any dash), or "" when there is none."""
     text = _norm_path(cause).strip("`'\"()[]<>{}, ")
-    match = re.match(r"^(.*?)(?::\s*[+L]?\d|#L?\d|[\s,;()`'\"]|$)", text)
+    match = re.match(r"^(.*?)(?::\s*[+L]?\d|#L?\d|[\s,;`'\"]|$)", text)
     return match.group(1) if match else ""
 
 

@@ -246,6 +246,24 @@ class UncausedTest(unittest.TestCase):
         for kept in quoted:
             self.assertEqual(kept["origin"], "introduced", kept["cause"])
 
+    def test_review_round_three_forms(self):
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="app/(auth)/page.tsx", status="M",
+                            old_path=None),
+            SimpleNamespace(path="src/a.py", status="M", old_path=None),
+        ])
+        group = self._finding("introduced", "app/(auth)/page.tsx:3",
+                              path="lib/session.ts")
+        prose = self._finding("introduced", "the guard removed at src/a.py:3",
+                              path="lib/session.ts")
+        far = self._finding("introduced", "lib/other.ts:4",
+                            path="lib/session.ts")
+        self.assertEqual(findings_mod.correct_origins(
+            [group, prose, far], scope, {}), 1)
+        self.assertEqual(group["origin"], "introduced")
+        self.assertEqual(prose["origin"], "introduced")
+        self.assertEqual(far["origin"], "pre-existing")
+
     def test_an_incremental_scope_is_skipped(self):
         scope = _scope()
         scope.incremental = True
@@ -275,8 +293,10 @@ class VerifyCauseTest(unittest.TestCase):
         for said in ("None.", "none (the guard was deleted)", "`none`",
                      "N/A", "null"):
             self.assertEqual(verify_mod._norm_cause(said), "none", said)
-        self.assertEqual(verify_mod._norm_cause("nonexistent.py:3"),
-                         "nonexistent.py:3")
+        for named in ("nonexistent.py:3", "null check removed at src/a.py:3",
+                      "none_of_these.py:2"):
+            self.assertEqual(verify_mod._norm_cause(named), named)
+        self.assertEqual(verify_mod._norm_cause("none: guard deleted"), "none")
         kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[0])
         self.assertEqual(clean["cause"], "src/a.py:3")
         kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[2])
