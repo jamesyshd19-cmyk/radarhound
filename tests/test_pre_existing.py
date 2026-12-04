@@ -526,6 +526,24 @@ class WideRangeOtherBranchTest(unittest.TestCase):
         self.assertNotIn("changed since the review of", err.getvalue())
         self.assertIsNotNone(info["scope"])
 
+    def test_own_review_still_counts_after_main_is_merged_in(self):
+        from radarhound.review import run_review
+        self._ten_then_two("feat")
+        _git(self.repo, "checkout", "main")
+        _commit(self.repo, "m.py", "print('m')\n")
+        _git(self.repo, "checkout", "feat")
+        _git(self.repo, "merge", "-q", "--no-edit", "main")
+        for number in range(2):
+            _commit(self.repo, "g%d.py" % number, "print('g%d')\n" % number)
+        (self.repo / ".radarhound" / "state.json").unlink()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                run_review(repo=self.repo, base="main", head="feat",
+                           engines=_empty_engines())
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("changed since the review of", err.getvalue())
+
     def test_the_refusal_exits_2_from_the_command_line(self):
         self._ten_then_two("feat")
         for number in range(2):

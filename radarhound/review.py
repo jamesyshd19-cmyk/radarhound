@@ -278,11 +278,11 @@ def _find_latest_reviewed_ancestor(root, head_sha, base_sha=None, key=None):
 
     Scans ``.radarhound/reviews/*.json`` newest first (by id) for a
     payload whose ``head_sha`` is an ancestor of ``head_sha`` and differs
-    from it. With ``base_sha`` (the merge-base), the earlier head must
-    also come after it: a review of another branch that was merged before
-    this one forked is an ancestor too, but not a review of this branch.
-    With ``key`` (the state key, e.g. the branch), a payload recorded
-    under another key is skipped. Returns None when there is none.
+    from it (and from ``base_sha``, the merge-base). With ``key`` (the
+    state key, e.g. the branch), a payload recorded under another key is
+    skipped: a review of another branch merged into this one is an
+    ancestor too, but not a review of this branch. Returns None when
+    there is none.
     """
     from . import gitutil
 
@@ -312,11 +312,6 @@ def _find_latest_reviewed_ancestor(root, head_sha, base_sha=None, key=None):
                 ["merge-base", "--is-ancestor", candidate, head_sha],
                 cwd=str(root),
             )
-            if base_sha:
-                gitutil.run(
-                    ["merge-base", "--is-ancestor", base_sha, candidate],
-                    cwd=str(root),
-                )
         except gitutil.GitError:
             continue
         return (candidate, rid)
