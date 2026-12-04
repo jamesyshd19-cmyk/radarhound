@@ -736,7 +736,9 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
     Returns ``{"findings": shown, "suppressed": [...],
     "still_open": [...]}`` where ``shown`` are the findings to report
     (each with its ``fp``; regressions carry ``"regression": True``),
-    ``suppressed`` the declined ones, and ``still_open`` the recurring
+    ``suppressed`` the declined ones (also a new finding the verifier
+    said repeats a declined one: ``repeat_of_declined``), and
+    ``still_open`` the recurring
     open ones. Persists the updated store atomically. When carry_from (a set of earlier review ids) is given, also returns carried open records this run did not see.
     A new finding carries ``reverses`` (or ``repeats``) for each fixed
     or declined earlier record near it that the verifier said its ask
@@ -826,6 +828,19 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
             if _repeats:
                 reported["repeats"] = _repeats
                 record["repeats"] = [entry["fp"] for entry in _repeats]
+            _declined = [entry for entry in _repeats
+                         if entry.get("status") == "declined"]
+            if _declined:
+                # The same ask as a finding declined earlier on this
+                # branch, reworded or at another severity: the decline
+                # holds, and this record is declined with it (#57).
+                record["status"] = "declined"
+                record["history"].append({
+                    "review": review_id, "event": "suppressed",
+                    "repeat_of": _declined[0]["fp"]})
+                reported["repeat_of_declined"] = _declined[0]
+                suppressed.append(reported)
+                continue
             shown.append(reported)
             continue
         record["last_review"] = review_id

@@ -2290,6 +2290,18 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             carry_from=_carry_from,
             earlier_reviews=_branch_review_ids,
         )
+        # Each suppressed finding shows why it was declined (#57).
+        try:
+            from . import feedback as feedback_mod
+            _reasons = feedback_mod.decline_reasons(root, memory_dir)
+            for _item in folded.get("suppressed") or []:
+                _earlier = _item.get("repeat_of_declined") or {}
+                _why = _reasons.get(_item.get("fp")) or _reasons.get(
+                    _earlier.get("fp") if isinstance(_earlier, dict) else None)
+                if _why:
+                    _item["declined_reason"] = _why
+        except Exception:
+            pass
         from . import backlog as backlog_mod
         try:
             _backlog_files = list(getattr(cfg, "backlog_files", []) or [])

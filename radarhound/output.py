@@ -1410,11 +1410,21 @@ def render_markdown(payload, chunks, scope):
     lines.append("")
     if payload["suppressed"]:
         for finding in payload["suppressed"]:
-            lines.append("- %s (%s:%s)" % (
+            _line = "- %s (%s:%s)" % (
                 finding.get("title", ""),
                 finding.get("file", ""),
                 finding.get("line_start", ""),
-            ))
+            )
+            _earlier = finding.get("repeat_of_declined")
+            if isinstance(_earlier, dict):
+                _line += "; repeats %s \"%s\" (review %s)" % (
+                    _earlier.get("fp", ""),
+                    _one_line(_earlier.get("title", "")),
+                    _earlier.get("review", ""))
+            if finding.get("declined_reason"):
+                _line += "; declined: %s" % _one_line(
+                    finding.get("declined_reason"))
+            lines.append(_line)
     else:
         lines.append("(none)")
     lines.append("")

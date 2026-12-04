@@ -33,6 +33,13 @@ change behaviour.
   "Tests and docs", which no longer calls them "lowest priority". Before,
   a docs-only change could report `## Major (none)` above a list of doc
   findings labelled Major (#42).
+- A declined finding that comes back reworded, or at another severity,
+  stays declined. When the verifier says a new finding makes the same ask
+  as one declined earlier on the branch, it is listed under "Suppressed
+  (declined before)" with the earlier finding and the reason it was
+  declined, and its own record is declined too. Each suppressed line now
+  shows that reason. Before, only an identical fingerprint was suppressed
+  (#57).
 
 ## [0.1.6] - 2026-12-04
 

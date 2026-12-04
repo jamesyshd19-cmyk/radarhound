@@ -182,6 +182,64 @@ class ReversesTest(unittest.TestCase):
             {"fp": old_fp, "title": "Old ask", "review": "r1",
              "status": "fixed"}])
 
+    def _decline_first(self):
+        old_fp = self._fix_first()
+        store = findings_mod.load_store(self.store)
+        store[old_fp]["status"] = "declined"
+        findings_mod.save_store(self.store, store)
+        return old_fp
+
+    def test_repeat_of_declined_is_suppressed(self):
+        # #57: the same ask as a declined finding, reworded, stays declined.
+        old_fp = self._decline_first()
+        out = self._second(relation={old_fp: "repeats"})
+        self.assertEqual(out["findings"], [])
+        self.assertEqual(len(out["suppressed"]), 1)
+        item = out["suppressed"][0]
+        self.assertEqual(item["repeat_of_declined"]["fp"], old_fp)
+        record = findings_mod.load_store(self.store)[item["fp"]]
+        self.assertEqual(record["status"], "declined")
+        self.assertEqual(record["history"][-1],
+                         {"review": "r2", "event": "suppressed",
+                          "repeat_of": old_fp})
+        # Raised again with the same wording, it is suppressed by its own
+        # fingerprint.
+        again = findings_mod.apply_review(
+            self.store, "r3",
+            [_finding(title="New different ask", line=59, name="F")],
+            ["F"], self.tmp, carry_from=None, earlier_reviews={"r1", "r2"})
+        self.assertEqual(again["findings"], [])
+        self.assertEqual(len(again["suppressed"]), 1)
+
+    def test_decline_reasons_keep_the_standing_decline(self):
+        import json
+        from radarhound import feedback as feedback_mod
+        path = self.tmp / "feedback.jsonl"
+        items = [
+            {"fp": "a", "kind": "declined", "reason": "first"},
+            {"fp": "a", "kind": "declined", "reason": "second"},
+            {"fp": "b", "kind": "declined", "reason": "old",
+             "superseded": True},
+            {"fp": "c", "kind": "declined", "reason": "was"},
+            {"fp": "c", "kind": "accepted", "reason": "changed mind"},
+        ]
+        path.write_text("".join(json.dumps(item) + "\n" for item in items),
+                        encoding="utf-8")
+        self.assertEqual(feedback_mod.decline_reasons(path),
+                         {"a": "second"})
+
+    def test_unrelated_to_declined_is_shown(self):
+        old_fp = self._decline_first()
+        out = self._second(relation={old_fp: "unrelated"})
+        self.assertEqual(len(out["findings"]), 1)
+        self.assertEqual(out["suppressed"], [])
+
+    def test_reverses_a_declined_one_is_shown(self):
+        old_fp = self._decline_first()
+        out = self._second(relation={old_fp: "reverses"})
+        self.assertEqual(len(out["findings"]), 1)
+        self.assertEqual(out["suppressed"], [])
+
     def test_far_line_is_none(self):
         old_fp = self._fix_first()
         out = self._second(line=90, relation={old_fp: "reverses"})
@@ -362,6 +420,26 @@ class OutputTest(unittest.TestCase):
         _payload_text, md = _payload([], tracked=[finding])
         self.assertIn(
             "- Residue line (a.py:2) -> backlog X50; repeats abc123", md)
+
+    def test_suppressed_line_names_the_declined_one_and_why(self):
+        item = _finding(title="Reworded ask", line=59)
+        item["fp"] = "new1"
+        item["repeat_of_declined"] = {"fp": "old1", "title": "Old" + chr(10) + "ask",
+                                      "review": "r1", "status": "declined"}
+        item["declined_reason"] = "by design:" + chr(10) + "the cap is intended"
+        scope = SimpleNamespace(
+            files=[SimpleNamespace(path="a.py", added=1, deleted=0,
+                                   status="modified", old_path="")],
+            head_sha="h" * 40, base_sha="b" * 40, range_from="b" * 40,
+            incremental=False)
+        decision = SimpleNamespace(review=True, depth="deep", reason="r")
+        payload = output_mod.build_payload(
+            "rid1", scope, decision, [], [], [], [item], [], [],
+            None, {"hunt": "?", "verify": "?"}, 1.0)
+        md = output_mod.render_markdown(payload, [], scope)
+        self.assertIn(
+            "- Reworded ask (a.py:59); repeats old1 \"Old ask\" (review r1); "
+            "declined: by design: the cap is intended", md)
 
     def test_record_your_verdicts_line(self):
         finding = _finding(title="Residue line")

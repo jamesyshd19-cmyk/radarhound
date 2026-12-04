@@ -64,6 +64,27 @@ def load_feedback(root_or_path, memory_dir=None):
     return items
 
 
+def decline_reasons(root_or_path, memory_dir=None):
+    """``{fp: reason}`` of the latest decline of each finding that still
+    stands (superseded items are left out)."""
+    reasons = {}
+    try:
+        items = load_feedback(root_or_path, memory_dir)
+    except (OSError, ValueError):
+        return reasons
+    for item in items:
+        if item.get("superseded"):
+            continue
+        fp = item.get("fp")
+        if not fp:
+            continue
+        if item.get("kind") == "declined":
+            reasons[fp] = str(item.get("reason") or "")
+        elif item.get("kind") == "accepted":
+            reasons.pop(fp, None)
+    return reasons
+
+
 def save_feedback(root_or_path, items, memory_dir=None):
     """Rewrite ``feedback.jsonl`` atomically."""
     import os
