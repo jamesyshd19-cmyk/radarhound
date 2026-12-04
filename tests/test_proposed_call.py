@@ -203,6 +203,17 @@ class ProposeCallTest(unittest.TestCase):
                        likelihood="rare", cost="heavy"),
             "fix now")
 
+    def test_parsed_heavy_verdict_is_lean(self):
+        # The cost as the verify parser reads it ("Heavy" normalized).
+        answer = json.dumps({
+            "index": 0, "verdict": "CONFIRMED", "why": "w",
+            "origin": "introduced", "stakes": "none", "visible": False,
+            "likelihood": "Rare", "cost": "Heavy", "why_call": "w"})
+        verdict = verify_mod.parse_verdicts(answer, 1)[0]
+        _kind, kept = verify_mod._split_verdict(_finding(), verdict)
+        findings_mod.annotate_calls([kept])
+        self.assertEqual(kept["call"], "lean")
+
     def test_all_none_is_fix_now(self):
         self.assertEqual(findings_mod.propose_call({}), "fix now")
         self.assertEqual(self._call(), "fix now")
