@@ -210,6 +210,40 @@ class ReversesTest(unittest.TestCase):
             ["F"], self.tmp, carry_from=None, earlier_reviews={"r1", "r2"})
         self.assertEqual(again["findings"], [])
         self.assertEqual(len(again["suppressed"]), 1)
+        # It still names the finding it repeats, so its reason shows.
+        self.assertEqual(
+            again["suppressed"][0]["repeat_of_declined"]["fp"], old_fp)
+
+    def test_repeat_reopens_when_the_decline_is_taken_back(self):
+        old_fp = self._decline_first()
+        out = self._second(relation={old_fp: "repeats"})
+        new_fp = out["suppressed"][0]["fp"]
+        store = findings_mod.load_store(self.store)
+        store[old_fp]["status"] = "accepted"
+        findings_mod.save_store(self.store, store)
+        again = findings_mod.apply_review(
+            self.store, "r3",
+            [_finding(title="New different ask", line=59, name="F")],
+            ["F"], self.tmp, carry_from=None, earlier_reviews={"r1", "r2"})
+        self.assertEqual(again["suppressed"], [])
+        self.assertEqual([item["fp"] for item in again["findings"]],
+                         [new_fp])
+        record = findings_mod.load_store(self.store)[new_fp]
+        self.assertEqual(record["status"], "open")
+        self.assertNotIn("repeat_of_declined", record)
+        self.assertIn({"review": "r3", "event": "reopened",
+                       "repeat_of": old_fp}, record["history"])
+
+    def test_annotate_declined_uses_own_then_repeated_reason(self):
+        from radarhound import feedback as feedback_mod
+        own = {"fp": "a"}
+        repeat = {"fp": "b", "repeat_of_declined": {"fp": "c"}}
+        neither = {"fp": "d", "repeat_of_declined": {"fp": "e"}}
+        feedback_mod.annotate_declined(
+            [own, repeat, neither], {"a": "own reason", "c": "earlier"})
+        self.assertEqual(own["declined_reason"], "own reason")
+        self.assertEqual(repeat["declined_reason"], "earlier")
+        self.assertNotIn("declined_reason", neither)
 
     def test_decline_reasons_keep_the_standing_decline(self):
         import json

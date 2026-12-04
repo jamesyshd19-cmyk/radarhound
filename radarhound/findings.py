@@ -835,6 +835,7 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
                 # branch, reworded or at another severity: the decline
                 # holds, and this record is declined with it (#57).
                 record["status"] = "declined"
+                record["repeat_of_declined"] = dict(_declined[0])
                 record["history"].append({
                     "review": review_id, "event": "suppressed",
                     "repeat_of": _declined[0]["fp"]})
@@ -865,6 +866,20 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
         reported = dict(finding)
         reported["fp"] = fp
         reported["lessons"] = merged
+        _parent = record.get("repeat_of_declined")
+        if status == "declined" and isinstance(_parent, dict):
+            # Declined only as a repeat of another finding: the decline
+            # holds while that one stays declined (#57).
+            _parent_record = store.get(_parent.get("fp"))
+            if (isinstance(_parent_record, dict)
+                    and _parent_record.get("status") == "declined"):
+                reported["repeat_of_declined"] = dict(_parent)
+            else:
+                record["status"] = status = "open"
+                record.pop("repeat_of_declined", None)
+                record["history"].append(
+                    {"review": review_id, "event": "reopened",
+                     "repeat_of": _parent.get("fp")})
         if status == "declined":
             record["history"].append(
                 {"review": review_id, "event": "suppressed"})

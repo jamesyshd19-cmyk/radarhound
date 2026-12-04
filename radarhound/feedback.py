@@ -85,6 +85,19 @@ def decline_reasons(root_or_path, memory_dir=None):
     return reasons
 
 
+def annotate_declined(items, reasons):
+    """Set ``declined_reason`` on each suppressed item: its own decline's
+    reason, else that of the declined finding it repeats (#57)."""
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        earlier = item.get("repeat_of_declined")
+        earlier_fp = earlier.get("fp") if isinstance(earlier, dict) else None
+        why = reasons.get(item.get("fp")) or reasons.get(earlier_fp)
+        if why:
+            item["declined_reason"] = why
+
+
 def save_feedback(root_or_path, items, memory_dir=None):
     """Rewrite ``feedback.jsonl`` atomically."""
     import os
