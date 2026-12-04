@@ -132,12 +132,13 @@ def _uncaused(finding, files, incremental=False):
     """Why an ``introduced`` or ``worsened`` finding is old code, or None.
 
     The verifier names the changed line that causes the defect
-    (``cause``). It is old code only when the change does not touch the
-    finding's own file, and the verifier named no cause or a cause in
-    another untouched file. A finding in a changed file keeps the
-    verifier's word: a deleted guard has no added line to name. A missing
-    ``cause`` (an older engine answer) leaves it alone too. An
-    incremental scope lists only the latest push, so it is skipped.
+    (``cause``: a strict ``path:line``, or "none"; anything else was
+    dropped as no answer when it was read). It is old code only when the
+    change does not touch the finding's own file, and the cause is
+    "none" or a file the change does not touch either. A finding in a
+    changed file keeps the verifier's word: a deleted guard has no added
+    line to name. No answer leaves it alone too. An incremental scope
+    lists only the latest push, so it is skipped.
     """
     cause = finding.get("cause")
     if not cause or not files or incremental:
@@ -152,38 +153,15 @@ def _uncaused(finding, files, incremental=False):
     if cause == "none":
         return ("the verifier named no changed line on its failing path, "
                 "and the change does not touch this file")
-    # Relabeling hides a finding, so an unclear cause keeps the verifier's
-    # word: any changed path named anywhere in it counts.
-    path = _cause_path(cause)
-    if not path or _is_touched(path, touched):
+    path = _norm_path(cause).rsplit(":", 1)[0]
+    if _is_touched(path, touched):
         return None
-    # Only a cause that names a file with an extension ("unknown",
-    # "unknown/unclear", "N.A." and "—" do not) is evidence the change
-    # missed it. An extensionless file such as a Makefile keeps the word.
-    if not re.search(r"(^|/)[^/]*[A-Za-z0-9_]\.[A-Za-z0-9]{1,10}$", path):
-        return None
-    if path.strip(".").lower() in ("n.a", "n/a", "na"):
-        return None
-    text = _norm_path(cause)
-    for name in touched:
-        # Whole names only: "data.py" does not name a changed "a.py".
-        if re.search(r"(?<![A-Za-z0-9_.\-])" + re.escape(name)
-                     + r"(?![A-Za-z0-9_\-])", text):
-            return None
     return ("its cause, %s, is in a file this change does not touch, nor "
             "is this one" % cause)
 
 
 def _norm_path(name):
     return str(name or "").replace(chr(92), "/").strip()
-
-
-def _cause_path(cause):
-    """The path part of ``path:line``, ``path:12:5``, ``path#L12`` or
-    ``path:12-15`` (any dash), or "" when there is none."""
-    text = _norm_path(cause).strip("`'\"()[]<>{}, ")
-    match = re.match(r"^(.*?)(?::\s*[+L]?\d|#L?\d|[\s,;`'\"]|$)", text)
-    return match.group(1) if match else ""
 
 
 def _is_touched(path, touched):

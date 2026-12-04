@@ -33,10 +33,11 @@ VERDICT_INSTRUCTION = (
     " (introduced: the change adds the defect; worsened: it was there and "
     "the change makes it more likely or wider; pre-existing: identical "
     "before the change),"
-    ' "cause":"path:line" for introduced and worsened: a line this change '
-    "adds or removes on the failing path, which adds or widens the defect. "
-    "If no changed line is on the failing path, the origin is pre-existing; "
-    'if you cannot name one, write "cause":"none".'
+    ' "cause":"path:line" for introduced and worsened: exactly one '
+    "repository-relative path and line number (no other text) of a line "
+    "this change adds or removes on the failing path, which adds or widens "
+    "the defect. If no changed line is on the failing path, the origin is "
+    'pre-existing; if you cannot name one, write exactly "cause":"none".'
     " For worsened, why_call also names what already failed before the "
     "change (the existing callers or paths),"
     ' "stakes":"money|stock|data|none",'
@@ -167,27 +168,28 @@ def _norm_why_call(value):
     return text or None
 
 
+# A cause is exactly "path:line" (or "path:12-15") naming one file, or
+# "none". Anything else ("N/A", "unknown", prose) is no answer, which
+# keeps the verifier's origin: relabeling on a guess would hide findings.
+_CAUSE_RE = re.compile(
+    r"^([^\s:`'\"<>,;]+\.[A-Za-z0-9]{1,10}):(\d+)(?:-\d+)?$")
+
+
 def _norm_cause(value):
-    """Return the ``path:line`` the verifier blames on the change,
-    ``"none"`` when it said none, or None when it did not answer (or
-    left it blank)."""
+    """Return the strict ``path:line`` the verifier blames on the change,
+    ``"none"`` when it said none, or None for anything else."""
     if value is None:
         return None
     try:
-        text = str(value).strip().replace("\\", "/")
+        text = str(value).strip().strip("`'\"").strip()
     except Exception:
         return None
-    if not text:
-        # A blank answer is no answer, not "no changed line".
-        return None
-    # "none", "None.", "none (the guard was deleted)", "none: ...",
-    # "`none`" say no changed line; "null", "n/a" and "-" are no answer.
-    bare = text.strip("`'\"()[]. ").lower()
-    if bare in ("", "-", "n/a", "n.a", "na", "null", "unknown", "tbd", "?"):
-        return None
-    if re.match(r"^none(\s*[(:].*|\s+[-–—]\s.*)?$", bare):
+    text = text.replace("\\", "/")
+    if text.lower().rstrip(".") == "none":
         return "none"
-    return text
+    if _CAUSE_RE.match(text):
+        return text
+    return None
 
 
 def _verdict_lines(text):

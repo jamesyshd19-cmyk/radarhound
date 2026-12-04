@@ -194,25 +194,24 @@ class UncausedTest(unittest.TestCase):
             finding["cause"] = cause
         return finding
 
-    def test_an_untouched_file_with_no_or_an_untouched_cause_is_old(self):
-        # The finding's file (status_card.py) is not in the change.
+    def test_an_untouched_file_with_none_or_an_untouched_cause_is_old(self):
+        # status_card.py is not in the change.
         none = self._finding("introduced", "none")
         elsewhere = self._finding("worsened", "runner/queue.py:40")
+        nested = self._finding("introduced", "pkg/a.py:2")
         inside = self._finding("introduced", "a.py:2")
-        forms = [self._finding("introduced", cause) for cause in (
-            "b/new.py:3", "a.py:12:5", "a.py#L12", "a.py:12–15",
-            "/home/me/clone/a.py:4", "a.py (line 2)")]
+        prefixed = self._finding("introduced", "b/new.py:3")
         unanswered = self._finding("introduced", None)
         count = findings_mod.correct_origins(
-            [none, elsewhere, inside, unanswered] + forms, _scope(),
-            {"a.py": DIFF})
-        self.assertEqual(count, 2)
+            [none, elsewhere, nested, inside, prefixed, unanswered],
+            _scope(), {"a.py": DIFF})
+        self.assertEqual(count, 3)
         self.assertEqual(none["origin"], "pre-existing")
         self.assertIn("no changed line", none["origin_corrected"])
         self.assertEqual(elsewhere["origin"], "pre-existing")
         self.assertEqual(elsewhere["origin_was"], "worsened")
-        self.assertIn("runner/queue.py:40", elsewhere["origin_corrected"])
-        for kept in [inside, unanswered] + forms:
+        self.assertEqual(nested["origin"], "pre-existing")
+        for kept in (inside, prefixed, unanswered):
             self.assertEqual(kept["origin"], "introduced", kept.get("cause"))
         self.assertIn("pre-existing (not worsened: its cause",
                       output_mod._call_line(elsewhere))
@@ -230,64 +229,6 @@ class UncausedTest(unittest.TestCase):
         self.assertEqual(new["origin"], "introduced")
         self.assertEqual(far["origin"], "introduced")
 
-    def test_review_round_two_forms(self):
-        # A relative path in a folder is not the changed root file.
-        scope = SimpleNamespace(files=[
-            SimpleNamespace(path="utils.py", status="M", old_path=None),
-            SimpleNamespace(path="a.py", status="M", old_path=None),
-        ])
-        nested = self._finding("introduced", "none", path="pkg/utils.py")
-        quoted = [self._finding("introduced", cause, path="lib/x.py")
-                  for cause in ("`a.py:3`", "a.py:L3", "a.py:+3",
-                                "a.py, line 3", "(a.py:3)")]
-        self.assertEqual(findings_mod.correct_origins(
-            [nested] + quoted, scope, {}), 1)
-        self.assertEqual(nested["origin"], "pre-existing")
-        for kept in quoted:
-            self.assertEqual(kept["origin"], "introduced", kept["cause"])
-
-    def test_review_round_three_forms(self):
-        scope = SimpleNamespace(files=[
-            SimpleNamespace(path="app/(auth)/page.tsx", status="M",
-                            old_path=None),
-            SimpleNamespace(path="src/a.py", status="M", old_path=None),
-        ])
-        group = self._finding("introduced", "app/(auth)/page.tsx:3",
-                              path="lib/session.ts")
-        prose = self._finding("introduced", "the guard removed at src/a.py:3",
-                              path="lib/session.ts")
-        far = self._finding("introduced", "lib/other.ts:4",
-                            path="lib/session.ts")
-        self.assertEqual(findings_mod.correct_origins(
-            [group, prose, far], scope, {}), 1)
-        self.assertEqual(group["origin"], "introduced")
-        self.assertEqual(prose["origin"], "introduced")
-        self.assertEqual(far["origin"], "pre-existing")
-
-    def test_review_round_four_forms(self):
-        scope = SimpleNamespace(files=[
-            SimpleNamespace(path="a.py", status="M", old_path=None),
-        ])
-        data = self._finding("introduced", "lib/data.py:4", path="lib/s.ts")
-        self.assertEqual(findings_mod.correct_origins([data], scope, {}), 1)
-        self.assertEqual(data["origin"], "pre-existing")
-        from radarhound.passes import verify as verify_mod
-        for named in ("null-safety.ts:4", "none-shall-pass.py:1"):
-            self.assertEqual(verify_mod._norm_cause(named), named)
-        self.assertEqual(verify_mod._norm_cause("none - guard deleted"),
-                         "none")
-        vague = [self._finding("introduced", cause, path="lib/s.ts")
-                 for cause in ("unknown", "N.A.", "—", "see above",
-                               "unknown/unclear", "N/A - not applicable",
-                               "lib/.env", "N.A (not applicable)",
-                               "N.A, no line")]
-        root = self._finding("introduced", "other.py:3", path="lib/s.ts")
-        self.assertEqual(findings_mod.correct_origins(
-            vague + [root], scope, {}), 1)
-        for kept in vague:
-            self.assertEqual(kept["origin"], "introduced", kept["cause"])
-        self.assertEqual(root["origin"], "pre-existing")
-
     def test_an_incremental_scope_is_skipped(self):
         scope = _scope()
         scope.incremental = True
@@ -300,33 +241,34 @@ class UncausedTest(unittest.TestCase):
 
 
 class VerifyCauseTest(unittest.TestCase):
+    def test_only_a_strict_path_line_or_none_is_a_cause(self):
+        from radarhound.passes import verify as verify_mod
+        norm = verify_mod._norm_cause
+        for good, want in (("a.py:3", "a.py:3"), ("src\\a.py:3", "src/a.py:3"),
+                           ("`lib/x.ts:12-15`", "lib/x.ts:12-15"),
+                           ("app/(auth)/page.tsx:3", "app/(auth)/page.tsx:3"),
+                           ("null-safety.ts:4", "null-safety.ts:4"),
+                           ("none", "none"), ("None.", "none")):
+            self.assertEqual(norm(good), want, good)
+        # Anything else is no answer, which keeps the verifier's origin.
+        for vague in (None, "", "N/A", "null", "-", "unknown", "TBD", "?",
+                      "N.A", "N.A (not applicable)", "unknown/unclear",
+                      "none (the guard was deleted)", "a.py", "a.py:12:5",
+                      "a.py#L12", "the guard removed at src/a.py:3",
+                      "C:/clone/a.py:3", "Makefile:3"):
+            self.assertIsNone(norm(vague), vague)
+
     def test_cause_is_parsed_and_kept(self):
         from radarhound.passes import verify as verify_mod
         text = ('{"index":0,"verdict":"CONFIRMED","why":"x","evidence":[],'
-                '"origin":"introduced","cause":"src\\\\a.py:3"}\n'
-                '{"index":1,"verdict":"CONFIRMED","why":"y","evidence":[],'
-                '"origin":"worsened","cause":""}\n'
-                '{"index":2,"verdict":"CONFIRMED","why":"z","evidence":[],'
-                '"origin":"introduced"}\n'
-                '{"index":3,"verdict":"CONFIRMED","why":"w","evidence":[],'
-                '"origin":"introduced","cause":"None"}\n')
-        verdicts = verify_mod.parse_verdicts(text, 4)
-        # A blank cause is no answer; only an explicit none is "none".
-        self.assertEqual([v["cause"] for v in verdicts],
-                         ["src/a.py:3", None, None, "none"])
-        for said in ("None.", "none (the guard was deleted)", "`none`"):
-            self.assertEqual(verify_mod._norm_cause(said), "none", said)
-        # A placeholder is no answer, which keeps the verifier's origin.
-        for placeholder in ("N/A", "null", "-", "``", "N.A", "n.a.", "NA",
-                            "unknown", "TBD", "?"):
-            self.assertIsNone(verify_mod._norm_cause(placeholder), placeholder)
-        for named in ("nonexistent.py:3", "null check removed at src/a.py:3",
-                      "none_of_these.py:2"):
-            self.assertEqual(verify_mod._norm_cause(named), named)
-        self.assertEqual(verify_mod._norm_cause("none: guard deleted"), "none")
+                '"origin":"introduced","cause":"a.py:3"}\n'
+                '{"index":1,"verdict":"CONFIRMED","why":"z","evidence":[],'
+                '"origin":"introduced","cause":"somewhere"}\n')
+        verdicts = verify_mod.parse_verdicts(text, 2)
+        self.assertEqual([v["cause"] for v in verdicts], ["a.py:3", None])
         kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[0])
-        self.assertEqual(clean["cause"], "src/a.py:3")
-        kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[2])
+        self.assertEqual(clean["cause"], "a.py:3")
+        kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[1])
         self.assertNotIn("cause", clean)
         self.assertIn('"cause":"path:line"', verify_mod.VERDICT_INSTRUCTION)
 
