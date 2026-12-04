@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -490,6 +491,57 @@ class WideRangeB13Test(unittest.TestCase):
         no_payload = run_review(repo=fresh, base="main", head="feat",
                                 engines=_empty_engines())
         self.assertIsNotNone(no_payload["scope"])
+
+
+class WideRangeOtherBranchTest(unittest.TestCase):
+    """#60: the refusal exits 2 from the command line, and never names
+    another branch's review as the base."""
+
+    def setUp(self):
+        self.repo = _make_repo()
+        self.addCleanup(shutil.rmtree, str(self.repo), True)
+        _chdir_init(self.repo)
+        _write_config_canary(self.repo)
+
+    def _ten_then_two(self, first_branch):
+        from radarhound.review import run_review
+        _git(self.repo, "checkout", "-b", first_branch)
+        for number in range(10):
+            _commit(self.repo, "f%02d.py" % number, "print(%d)\n" % number)
+        first = run_review(repo=self.repo, base="main", head=first_branch,
+                           engines=_empty_engines())
+        return first
+
+    def test_another_branchs_review_is_not_suggested(self):
+        from radarhound.review import run_review
+        self._ten_then_two("other")
+        # feat starts from other (other's work merged in), then adds two.
+        _git(self.repo, "checkout", "-b", "feat")
+        for number in range(2):
+            _commit(self.repo, "g%d.py" % number, "print('g%d')\n" % number)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            info = run_review(repo=self.repo, base="main", head="feat",
+                              engines=_empty_engines())
+        self.assertNotIn("changed since the review of", err.getvalue())
+        self.assertIsNotNone(info["scope"])
+
+    def test_the_refusal_exits_2_from_the_command_line(self):
+        self._ten_then_two("feat")
+        for number in range(2):
+            _commit(self.repo, "g%d.py" % number, "print('g%d')\n" % number)
+        (self.repo / ".radarhound" / "state.json").unlink()
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+        env["PYTHONIOENCODING"] = "utf-8"
+        proc = subprocess.run(
+            [sys.executable, "-m", "radarhound.cli", "review", "--base",
+             "main", "--head", "feat", "--no-fetch"],
+            cwd=str(self.repo), env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("changed since the review of", proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "")
 
 
 class CliB13Test(unittest.TestCase):

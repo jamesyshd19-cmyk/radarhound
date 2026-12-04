@@ -273,12 +273,16 @@ def append_pre_existing_md(root, review_id, range_str, findings, snapshot):
     return len(blocks)
 
 
-def _find_latest_reviewed_ancestor(root, head_sha):
+def _find_latest_reviewed_ancestor(root, head_sha, base_sha=None, key=None):
     """Return ``(head_sha, id)`` of the newest earlier review payload.
 
     Scans ``.radarhound/reviews/*.json`` newest first (by id) for a
     payload whose ``head_sha`` is an ancestor of ``head_sha`` and differs
-    from it. Returns None when there is none.
+    from it. With ``base_sha`` (the merge-base), the earlier head must
+    also come after it: a review of another branch that was merged before
+    this one forked is an ancestor too, but not a review of this branch.
+    With ``key`` (the state key, e.g. the branch), a payload recorded
+    under another key is skipped. Returns None when there is none.
     """
     from . import gitutil
 
@@ -298,18 +302,28 @@ def _find_latest_reviewed_ancestor(root, head_sha):
         rid = data.get("id")
         if not candidate or not rid or candidate == head_sha:
             continue
+        if base_sha and candidate == base_sha:
+            continue
+        other_key = data.get("branch")
+        if key and other_key and other_key != key:
+            continue
         try:
             gitutil.run(
                 ["merge-base", "--is-ancestor", candidate, head_sha],
                 cwd=str(root),
             )
+            if base_sha:
+                gitutil.run(
+                    ["merge-base", "--is-ancestor", base_sha, candidate],
+                    cwd=str(root),
+                )
         except gitutil.GitError:
             continue
         return (candidate, rid)
     return None
 
 
-def _check_wide_range(root, scope):
+def _check_wide_range(root, scope, key=None):
     """Refuse (exit 2) a non-incremental auto run much wider than ever.
 
     Compares the merge-base range with the newest earlier reviewed head:
@@ -319,7 +333,8 @@ def _check_wide_range(root, scope):
     """
     from . import gitutil
 
-    found = _find_latest_reviewed_ancestor(root, scope.head_sha)
+    found = _find_latest_reviewed_ancestor(
+        root, scope.head_sha, getattr(scope, "base_sha", None), key)
     if found is None:
         return
     old_sha, rid = found
@@ -1847,7 +1862,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         scope = scope_mod.resolve(
             root, base, head_ref, _local_full, state, key=_key)
         if scope_choice is None and not full and not scope.incremental:
-            _check_wide_range(root, scope)
+            _check_wide_range(root, scope, _key)
 
     if not again and not dry_run:
         _dup_reviews_dir = root / ".radarhound" / "reviews"

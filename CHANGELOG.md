@@ -32,6 +32,10 @@ change behaviour.
   (a Latin-1 file in a diff, say) is replaced instead of raising in a
   reader thread. Before, stderr showed a traceback and that call's output
   was lost (#53).
+- The wide-range refusal only compares with earlier reviews of the same
+  branch. Before, it could name the head of another branch's review (one
+  merged into this branch) as the base to pass. A test now pins that the
+  refusal exits 2 from the command line (#60).
 
 ### Changed
 
