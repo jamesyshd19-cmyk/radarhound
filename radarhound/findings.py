@@ -539,6 +539,86 @@ def current_group_members(record):
     return [fp for fp in group.get("members") or [] if isinstance(fp, str)]
 
 
+# A cited "path:line" (or "path:12-15") in a finding's text or evidence.
+_CITE_RE = re.compile(
+    r"(?<![\w/.\\-])((?:[\w.-]+[/\\])*[\w.-]+\.[A-Za-z0-9]{1,10})"
+    r":(\d+)(?:-(\d+))?")
+
+
+def _cite_path(text):
+    path = str(text or "").replace("\\", "/")
+    for prefix in ("a/", "b/", "./"):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+    return path
+
+
+def flag_bad_citations(findings, snapshot_dir):
+    """Give each finding ``bad_cites``: every ``path:line`` it cites (its
+    location, evidence, body, trigger, reason) whose line is past the end
+    of that file in the reviewed tree, as ``"path:N (the file has M
+    lines)"`` (#59). A path that is not in the tree is left alone.
+    Returns the number of findings flagged."""
+    counts = {}
+
+    def line_count(path):
+        if path not in counts:
+            try:
+                target = Path(snapshot_dir) / path
+                if not target.is_file():
+                    counts[path] = None
+                else:
+                    with open(target, "rb") as handle:
+                        data = handle.read()
+                    counts[path] = len(data.splitlines())
+            except (OSError, ValueError):
+                counts[path] = None
+        return counts[path]
+
+    flagged = 0
+    for finding in findings or []:
+        if not isinstance(finding, dict):
+            continue
+        cites = []
+        file_path = _cite_path(finding.get("file"))
+        for key in ("line_start", "line_end"):
+            try:
+                number = int(finding.get(key) or 0)
+            except (TypeError, ValueError):
+                number = 0
+            if file_path and number:
+                cites.append((file_path, number))
+        texts = []
+        evidence = finding.get("evidence")
+        if isinstance(evidence, list):
+            texts.extend(str(item) for item in evidence)
+        elif evidence:
+            texts.append(str(evidence))
+        for key in ("body", "trigger", "why_call"):
+            if finding.get(key):
+                texts.append(str(finding.get(key)))
+        for text in texts:
+            for match in _CITE_RE.finditer(text):
+                path = _cite_path(match.group(1))
+                cites.append((path, int(match.group(2))))
+                if match.group(3):
+                    cites.append((path, int(match.group(3))))
+        bad = []
+        for path, number in cites:
+            total = line_count(path)
+            if total is None or number <= total:
+                continue
+            entry = "%s:%d (the file has %d lines)" % (path, number, total)
+            if entry not in bad:
+                bad.append(entry)
+        if bad:
+            finding["bad_cites"] = bad
+            flagged += 1
+        else:
+            finding.pop("bad_cites", None)
+    return flagged
+
+
 def snapshot_lines(snapshot_dir, file_path):
     """Stripped lines of a snapshot file ([] when unreadable)."""
     try:

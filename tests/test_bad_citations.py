@@ -1,0 +1,115 @@
+"""#59: a cited line past the end of its file is flagged."""
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from radarhound import findings as findings_mod
+from radarhound import github as github_mod
+from radarhound import output as output_mod
+from radarhound import review as review_mod
+
+
+def _finding(**extra):
+    finding = {
+        "severity": "Minor",
+        "category": "logic",
+        "file": "src/app.py",
+        "line_start": 3,
+        "line_end": 4,
+        "title": "Other side drops the value",
+        "body": "The reader at src/app.py:4 trusts the writer.",
+        "trigger": "Save twice.",
+        "evidence": ["src/app.py:3"],
+        "fp": "abc123",
+    }
+    finding.update(extra)
+    return finding
+
+
+class FlagTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rh-test-cites-")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        (self.tmp / "src").mkdir()
+        (self.tmp / "src" / "app.py").write_text(
+            "".join("line %d\n" % n for n in range(1, 11)), encoding="utf-8")
+        (self.tmp / "src" / "lib.py").write_text("a\nb\nc\n", encoding="utf-8")
+
+    def test_lines_inside_the_file_pass(self):
+        finding = _finding()
+        self.assertEqual(
+            findings_mod.flag_bad_citations([finding], self.tmp), 0)
+        self.assertNotIn("bad_cites", finding)
+
+    def test_evidence_past_the_end_is_flagged(self):
+        finding = _finding(evidence=["src/app.py:3", "src/lib.py:769"])
+        self.assertEqual(
+            findings_mod.flag_bad_citations([finding], self.tmp), 1)
+        self.assertEqual(finding["bad_cites"],
+                         ["src/lib.py:769 (the file has 3 lines)"])
+
+    def test_body_range_and_location(self):
+        finding = _finding(
+            line_start=12, line_end=14,
+            body="See src/lib.py:2-9 and `./src/app.py:40`.",
+            why_call="Compare a/src/lib.py:3.")
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["bad_cites"], [
+            "src/app.py:12 (the file has 10 lines)",
+            "src/app.py:14 (the file has 10 lines)",
+            "src/lib.py:9 (the file has 3 lines)",
+            "src/app.py:40 (the file has 10 lines)",
+        ])
+
+    def test_windows_separators_and_duplicates(self):
+        finding = _finding(evidence=["src\\lib.py:7", "src/lib.py:7"])
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["bad_cites"],
+                         ["src/lib.py:7 (the file has 3 lines)"])
+
+    def test_unknown_path_is_left_alone(self):
+        finding = _finding(evidence=["other/thing.py:999", "README:5"],
+                           body="See https://example.com/x.py:80 and v1.2:900.")
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertNotIn("bad_cites", finding)
+
+    def test_stale_flag_is_cleared(self):
+        finding = _finding(bad_cites=["old"])
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertNotIn("bad_cites", finding)
+
+
+class RenderTest(unittest.TestCase):
+    BAD = ["src/lib.py:769 (the file has 3 lines)"]
+
+    def test_line_text(self):
+        self.assertIsNone(output_mod.bad_cites_line(_finding()))
+        self.assertEqual(
+            output_mod.bad_cites_line(_finding(bad_cites=self.BAD)),
+            "Check the citation: src/lib.py:769 (the file has 3 lines) is "
+            "past the end of the file, so the line it means is elsewhere.")
+        two = output_mod.bad_cites_line(
+            _finding(bad_cites=self.BAD + ["src/app.py:40 (x)"]))
+        self.assertIn(" are past the end", two)
+
+    def test_report_carries_it_after_evidence(self):
+        from tests.test_backlog_tracked import _payload
+        _payload_obj, md = _payload([_finding(bad_cites=self.BAD)])
+        evidence = md.index("Evidence: src/app.py:3")
+        check = md.index("Check the citation: src/lib.py:769")
+        self.assertLess(evidence, check)
+
+    def test_github_comment_carries_it(self):
+        payload = {"id": "r1", "findings": [_finding(bad_cites=self.BAD)]}
+        body = github_mod.comment_body(payload, "o/r", "a" * 40)
+        self.assertIn("**Check the citation: src/lib.py:769", body)
+
+    def test_gitlab_block_carries_it(self):
+        block = review_mod._finding_md_block(_finding(bad_cites=self.BAD))
+        self.assertIn("Check the citation: src/lib.py:769", block)
+
+
+if __name__ == "__main__":
+    unittest.main()

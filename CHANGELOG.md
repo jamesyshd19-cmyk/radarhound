@@ -14,6 +14,12 @@ change behaviour.
   those earlier findings and says, for each, whether the new ask undoes
   that fix (`Reverses:`), makes the same ask again (a new `Repeats:` line,
   with the earlier finding's status), or is unrelated (no line) (#43).
+- A finding that cites a line past the end of its file says so. Every
+  `path:line` in its location, evidence, body, trigger and reason is
+  checked against the reviewed tree, and one past the end gets a "Check
+  the citation:" line in the report and in the posted comment. Before, a
+  cross-file citation could point at line 769 of a 460-line file with no
+  warning (#59).
 
 ## [0.1.6] - 2026-12-04
 

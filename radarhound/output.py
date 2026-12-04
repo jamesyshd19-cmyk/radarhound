@@ -71,6 +71,18 @@ def _one_line(text):
     return " ".join(str(text or "").split())
 
 
+def bad_cites_line(finding):
+    """The warning for cited lines past the end of their file (#59), or
+    None."""
+    bad = finding.get("bad_cites") if isinstance(finding, dict) else None
+    if not isinstance(bad, list) or not bad:
+        return None
+    return ("Check the citation: %s %s past the end of the file, so the "
+            "line it means is elsewhere." % (
+                ", ".join(_one_line(item) for item in bad),
+                "is" if len(bad) == 1 else "are"))
+
+
 def _verdict_label(finding):
     """``Major``, ``Minor (tests)``, ``Major (pre-existing)``: how a
     verdict line names the finding it is for."""
@@ -1034,6 +1046,9 @@ def render_markdown(payload, chunks, scope):
             finding.get("evidence", "") if isinstance(
                 finding.get("evidence"), list)
             else [str(finding.get("evidence"))]))
+        _bad_cites = bad_cites_line(finding)
+        if _bad_cites:
+            lines.append(_bad_cites)
         try:
             _tracked_row = finding.get("tracked_row")
         except Exception:

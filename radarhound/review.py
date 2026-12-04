@@ -2252,6 +2252,10 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         )
         calls.extend(verify_calls)
         findings_mod.correct_origins(kept, scope, diff_text_by_file)
+        try:
+            findings_mod.flag_bad_citations(kept, snap)
+        except Exception:
+            pass
         findings_mod.annotate_calls(kept)
         kept, history_dropped = _drop_history_findings(kept, cfg)
         structure_pins = 0
@@ -2719,6 +2723,12 @@ def _finding_md_block(finding):
     ))
     lines.append("")
     lines.append(str(finding.get("body", "")))
+    from . import output as output_mod
+
+    bad_cites = output_mod.bad_cites_line(finding)
+    if bad_cites:
+        lines.append("")
+        lines.append(bad_cites)
     return "\n".join(lines)
 
 
@@ -2997,6 +3007,10 @@ def run_eval_review(repo, base_sha, head_sha, cfg, engines=None,
         )
         calls.extend(verify_calls)
         findings_mod.correct_origins(kept, scope, diff_text_by_file)
+        try:
+            findings_mod.flag_bad_citations(kept, snap)
+        except Exception:
+            pass
         findings_mod.annotate_calls(kept)
         kept, history_dropped = _drop_history_findings(kept, cfg)
         from .passes import group as group_mod

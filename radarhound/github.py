@@ -324,6 +324,11 @@ def comment_body(payload, repo=None, head_sha=None):
                  "", str(finding.get("body", "")).strip()]
         if finding.get("trigger"):
             block += ["", "**Trigger:** %s" % str(finding["trigger"]).strip()]
+        from . import output as output_mod
+
+        bad_cites = output_mod.bad_cites_line(finding)
+        if bad_cites:
+            block += ["", "**%s**" % bad_cites]
         block.append("<!-- radarhound fp=%s -->" % finding.get("fp", ""))
         blocks.append("\n".join(block))
     # The empty line matters: text directly above "---" becomes a heading.
