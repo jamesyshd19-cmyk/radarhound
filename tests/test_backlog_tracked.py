@@ -213,6 +213,46 @@ class ReversesTest(unittest.TestCase):
         self.assertTrue(old_fp)
 
 
+    def test_link_cites_the_matched_earlier_review(self):
+        # last_review can be another branch's review; the link names the
+        # review of this branch that raised the earlier finding.
+        old_fp = self._fix_first()
+        store = findings_mod.load_store(self.store)
+        store[old_fp]["last_review"] = "other-branch"
+        store[old_fp]["history"].append(
+            {"review": "other-branch", "event": "raised"})
+        findings_mod.save_store(self.store, store)
+        out = self._second(relation={old_fp: "repeats"})
+        self.assertEqual(out["findings"][0]["repeats"][0]["review"], "r1")
+
+    def test_verify_flow_links_end_to_end(self):
+        from radarhound import budget as budget_mod
+        from radarhound import config as config_mod
+        from radarhound.engines.fake import FakeEngine
+        from radarhound.passes import verify as verify_mod
+        old_fp = self._fix_first()
+        new = _finding(title="New different ask", line=59, name="F")
+        findings_mod.attach_earlier(self.store, [new], self.tmp, {"r1"})
+        seen = []
+
+        def respond(task, workdir, tools, model, effort):
+            seen.append(task)
+            return ('{"index":0,"verdict":"CONFIRMED","why":"w",'
+                    '"relation":{"E1":"reverses"}}')
+
+        kept, _refuted, _records = verify_mod.run_verify(
+            [new], "light", FakeEngine(responses=respond), "fake",
+            config_mod.default_config(), self.tmp,
+            budget_mod.Budget(40, 30), self.tmp / "calls.jsonl", "r2")
+        self.assertIn('"id": "E1"', seen[0])
+        out = findings_mod.apply_review(
+            self.store, "r2", kept, ["F"], self.tmp, carry_from=None,
+            earlier_reviews={"r1"})
+        self.assertEqual([entry["fp"] for entry in
+                          out["findings"][0]["reverses"]], [old_fp])
+        self.assertNotIn("earlier", out["findings"][0])
+
+
 class RelationVerifyTest(unittest.TestCase):
     def _finding(self):
         finding = _finding(title="New ask", line=59, name="F")
@@ -299,6 +339,17 @@ class OutputTest(unittest.TestCase):
             "Repeats: the earlier pass's finding abc123 \"Add a bound\" "
             "(review r1, declined); the same ask came back.", md)
         self.assertNotIn("Reverses:", md)
+
+    def test_tracked_repeats_suffix(self):
+        finding = _finding(title="Residue line")
+        finding["fp"] = "def456"
+        finding["tracked_row"] = "X50"
+        finding["repeats"] = [
+            {"fp": "abc123", "title": "Add a bound", "review": "r1",
+             "status": "declined"}]
+        _payload_text, md = _payload([], tracked=[finding])
+        self.assertIn(
+            "- Residue line (a.py:2) -> backlog X50; repeats abc123", md)
 
     def test_record_your_verdicts_line(self):
         finding = _finding(title="Residue line")

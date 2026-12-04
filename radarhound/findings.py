@@ -557,7 +557,10 @@ def nearby_earlier(store, file_path, line_start, earlier_reviews,
                    exclude_fp=None):
     """Fixed or declined records of ``file_path`` within NEAR_LINES of
     ``line_start`` that an earlier review in ``earlier_reviews`` saw,
-    nearest first: ``[(fp, record), ...]`` ([] without earlier reviews).
+    nearest first: ``[(fp, record, review), ...]``, where ``review`` is
+    the latest of those earlier reviews in the record's history (not
+    ``last_review``, which a review of another branch may have set). []
+    without earlier reviews.
     """
     try:
         earlier = set(earlier_reviews) if earlier_reviews is not None else None
@@ -581,15 +584,18 @@ def nearby_earlier(store, file_path, line_start, earlier_reviews,
             distance = abs(old_line - int(line_start or 0))
             if distance > NEAR_LINES:
                 continue
-            if not any(isinstance(item, dict)
-                       and item.get("review") in earlier
-                       for item in (old.get("history") or [])):
+            matched = [item.get("review")
+                       for item in (old.get("history") or [])
+                       if isinstance(item, dict)
+                       and item.get("review") in earlier]
+            if not matched:
                 continue
         except Exception:
             continue
-        out.append((distance, old_fp, old))
+        out.append((distance, old_fp, old, matched[-1]))
     out.sort(key=lambda item: (item[0], item[1]))
-    return [(old_fp, old) for _distance, old_fp, old in out]
+    return [(old_fp, old, review)
+            for _distance, old_fp, old, review in out]
 
 
 def attach_earlier(store_path, findings, snapshot_dir, earlier_reviews,
@@ -625,7 +631,7 @@ def attach_earlier(store_path, findings, snapshot_dir, earlier_reviews,
                 "body": old.get("body"),
                 "status": old.get("status"),
                 "line_start": old.get("line_start"),
-            } for old_fp, old in near[:limit]]
+            } for old_fp, old, _review in near[:limit]]
 
 
 def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, carry_from=None, earlier_reviews=None):
@@ -700,14 +706,14 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
             _reverses = []
             _repeats = []
             if isinstance(_relation, dict) and _relation:
-                for _old_fp, _old in nearby_earlier(
+                for _old_fp, _old, _old_review in nearby_earlier(
                         store, file_path, line_start, earlier_reviews,
                         exclude_fp=fp):
                     _kind = _relation.get(_old_fp)
                     _entry = {
                         "fp": _old_fp,
                         "title": _old.get("title"),
-                        "review": _old.get("last_review"),
+                        "review": _old_review,
                     }
                     if _kind == "reverses":
                         _reverses.append(_entry)

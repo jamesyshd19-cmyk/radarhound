@@ -1318,6 +1318,12 @@ def render_markdown(payload, chunks, scope):
                     _first.get("fp", ""),
                     finding.get("tracked_row", ""),
                 )
+            _tracked_repeats = finding.get("repeats")
+            if isinstance(_tracked_repeats, list):
+                _fps = [str(entry.get("fp", "")) for entry in _tracked_repeats
+                        if isinstance(entry, dict)]
+                if _fps:
+                    _line += "; repeats %s" % ", ".join(_fps)
             lines.append(_line)
     else:
         lines.append("(none)")
