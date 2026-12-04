@@ -37,10 +37,12 @@ change behaviour.
   merged into this branch) as the base to pass. A test now pins that the
   refusal exits 2 from the command line (#60).
 - An incomplete review says why its engine calls failed. When failures in
-  a row stop the engine, the warning names the last one ("timed out",
-  "exit 2: <its last stderr line>" or "empty answer") and says to run the
-  review again, and every failed call in `.radarhound/calls.jsonl` has an
-  `error` (#54).
+  a row stop the engine, the warning names the kind of the last failure
+  ("timed out", "exit 2" or "empty answer") and says to run the review
+  again. Every failed call in `.radarhound/calls.jsonl` has an `error`
+  with the engine's last stderr line (keys, tokens and home paths masked).
+  That text stays local: it never reaches the report or a posted comment
+  (#54).
 
 ### Changed
 

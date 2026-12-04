@@ -168,7 +168,10 @@ class Budget:
             if failed:
                 self.fail_streak = self.fail_streak + 1
                 if error:
-                    self.last_failure = str(error)
+                    # Only the kind ("timed out", "exit 2") goes into the
+                    # report and a posted comment; the engine's own text
+                    # stays in the local calls log.
+                    self.last_failure = str(error).split(":", 1)[0]
             else:
                 self.fail_streak = 0
                 self.last_failure = None

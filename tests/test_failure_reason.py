@@ -57,8 +57,7 @@ class BudgetLastFailureTest(unittest.TestCase):
         budget.note_outcome(2, 0, error="exit 2: Error: 429 rate limit")
         self.assertEqual(
             budget.check(0),
-            "engine failing: 2 calls in a row failed; last: exit 2: "
-            "Error: 429 rate limit")
+            "engine failing: 2 calls in a row failed; last: exit 2")
 
     def test_no_error_keeps_the_old_text(self):
         budget = budget_mod.Budget(max_calls=40, max_minutes=30,
@@ -98,7 +97,7 @@ class IncompleteWarningHintTest(unittest.TestCase):
         finally:
             output_mod.incomplete_summary = original
         self.assertIn("last: timed out", line)
-        self.assertIn("Check the last error named above", line)
+        self.assertIn("calls.jsonl; fix the cause", line)
         output_mod.incomplete_summary = lambda record: (
             3, 9, "questions", "engine failing: 3 calls in a row failed", 0)
         try:
@@ -106,7 +105,7 @@ class IncompleteWarningHintTest(unittest.TestCase):
         finally:
             output_mod.incomplete_summary = original
         self.assertIn("Run the review again.", bare)
-        self.assertNotIn("named above", bare)
+        self.assertNotIn("calls.jsonl", bare)
 
 
 if __name__ == "__main__":
