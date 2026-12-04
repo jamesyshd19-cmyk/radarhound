@@ -97,6 +97,33 @@ class PreExistingHeadingsTest(unittest.TestCase):
         self.assertIn("2 more under Tests and docs, marked (pre-existing).",
                       pre)
 
+    def test_note_follows_full_blocks_when_pre_existing_is_off(self):
+        text = _render([
+            _finding("Old cleanup leak", "test", "pre-existing", "Major"),
+            _finding("Weak assertion", "test", "pre-existing", "Minor"),
+        ], pre_existing="off")
+        pre = _section(text, "## Pre-existing (not from this change)",
+                       "## Tests and docs")
+        self.assertIn("### Major: Old cleanup leak", pre)
+        self.assertIn("1 more under Tests and docs, marked (pre-existing).",
+                      pre)
+        self.assertLess(pre.index("Old cleanup leak"),
+                        pre.index("1 more under Tests and docs"))
+
+    def test_note_does_not_count_a_major_test_finding_twice(self):
+        # A Major pre-existing test finding is listed in this section,
+        # not under Tests and docs, so the note leaves it out.
+        text = _render([
+            _finding("Old cleanup leak", "test", "pre-existing", "Major"),
+            _finding("Weak assertion", "test", "pre-existing", "Minor"),
+        ])
+        pre = _section(text, "## Pre-existing (not from this change)",
+                       "## Tests and docs")
+        self.assertIn("- Major: Old cleanup leak (tests/test_app.py:7)", pre)
+        self.assertIn("1 more under Tests and docs", pre)
+        td = _section(text, "## Tests and docs", "## Still open")
+        self.assertNotIn("Old cleanup leak", td)
+
     def test_no_pointer_without_pre_existing_tests_or_docs(self):
         text = _render([
             _finding("New weak test", "test", "introduced", "Minor")])
