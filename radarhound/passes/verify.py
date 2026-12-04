@@ -183,7 +183,7 @@ def _norm_cause(value):
     # "none", "None.", "none (the guard was deleted)", "none: ...",
     # "`none`" say no changed line; "null", "n/a" and "-" are no answer.
     bare = text.strip("`'\"()[]. ").lower()
-    if bare in ("", "-", "n/a", "null"):
+    if bare in ("", "-", "n/a", "n.a", "na", "null", "unknown", "tbd", "?"):
         return None
     if re.match(r"^none(\s*[(:].*|\s+[-–—]\s.*)?$", bare):
         return "none"

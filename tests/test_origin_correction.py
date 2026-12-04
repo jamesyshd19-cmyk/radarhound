@@ -316,7 +316,8 @@ class VerifyCauseTest(unittest.TestCase):
         for said in ("None.", "none (the guard was deleted)", "`none`"):
             self.assertEqual(verify_mod._norm_cause(said), "none", said)
         # A placeholder is no answer, which keeps the verifier's origin.
-        for placeholder in ("N/A", "null", "-", "``"):
+        for placeholder in ("N/A", "null", "-", "``", "N.A", "n.a.", "NA",
+                            "unknown", "TBD", "?"):
             self.assertIsNone(verify_mod._norm_cause(placeholder), placeholder)
         for named in ("nonexistent.py:3", "null check removed at src/a.py:3",
                       "none_of_these.py:2"):
