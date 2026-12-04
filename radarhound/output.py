@@ -498,8 +498,11 @@ def incomplete_warning(record):
                  "review again." % slept)
     n, m, unit, reason, verify_failed = summary
     if not slept and str(reason or "").startswith("engine failing"):
-        tail += (" Check the engine's last error above (the calls log has "
-                 "one per call), then run the review again.")
+        if "; last: " in str(reason):
+            tail += (" Check the last error named above (the calls log has "
+                     "one per failed call), then run the review again.")
+        else:
+            tail += " Run the review again."
     parts = []
     if unit == "questions":
         ask_missing, ask_total = _ask_step_missing(record)

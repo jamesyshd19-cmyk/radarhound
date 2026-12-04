@@ -26,7 +26,30 @@ class FailureReasonTest(unittest.TestCase):
         self.assertLessEqual(len(failure_reason(long_line)), 210)
 
 
+class ScrubTest(unittest.TestCase):
+    def test_keys_home_paths_and_mentions_are_masked(self):
+        line = ("Error: invalid API key sk-ant-api03-AbCdEf123456 at "
+                "C:\\Users\\someone\\proj and /home/someone/x; "
+                "Authorization: Bearer abc.def; @team please see; "
+                "token=ghp_abcdefghijklmnop; " + "Q" * 40)
+        reason = failure_reason(EngineResult(text="", rc=1,
+                                             stderr_tail=line))
+        for leaked in ("sk-ant-api03-AbCdEf123456", "someone", "abc.def",
+                       "ghp_abcdefghijklmnop", "Q" * 40, " @team"):
+            self.assertNotIn(leaked, reason)
+        self.assertTrue(reason.startswith("exit 1: Error: invalid API key"))
+
+
 class BudgetLastFailureTest(unittest.TestCase):
+    def test_a_success_clears_the_last_failure(self):
+        budget = budget_mod.Budget(max_calls=40, max_minutes=30,
+                                   fail_streak_limit=1)
+        budget.note_outcome(1, 0, error="exit 1: old")
+        budget.note_outcome(0, 5)
+        budget.note_outcome(1, 0)
+        self.assertEqual(budget.check(0),
+                         "engine failing: 1 calls in a row failed")
+
     def test_the_streak_stop_names_the_last_error(self):
         budget = budget_mod.Budget(max_calls=40, max_minutes=30,
                                    fail_streak_limit=2)
@@ -75,7 +98,15 @@ class IncompleteWarningHintTest(unittest.TestCase):
         finally:
             output_mod.incomplete_summary = original
         self.assertIn("last: timed out", line)
-        self.assertIn("run the review again", line)
+        self.assertIn("Check the last error named above", line)
+        output_mod.incomplete_summary = lambda record: (
+            3, 9, "questions", "engine failing: 3 calls in a row failed", 0)
+        try:
+            bare = output_mod.incomplete_warning({})
+        finally:
+            output_mod.incomplete_summary = original
+        self.assertIn("Run the review again.", bare)
+        self.assertNotIn("named above", bare)
 
 
 if __name__ == "__main__":

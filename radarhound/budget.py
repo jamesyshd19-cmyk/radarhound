@@ -171,6 +171,7 @@ class Budget:
                     self.last_failure = str(error)
             else:
                 self.fail_streak = 0
+                self.last_failure = None
         except Exception:
             pass
 

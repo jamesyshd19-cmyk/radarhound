@@ -25,6 +25,24 @@ class EngineResult:
     usage: dict | None = None
 
 
+def _scrub(line):
+    """Mask what must not leave the machine in a posted comment: keys and
+    tokens, the user's home folder, and @mentions."""
+    import re
+
+    text = str(line)
+    # sk-..., ghp_..., glpat-..., xoxb-..., "Bearer x", key=..., token: ...
+    text = re.sub(r"(?i)\b(bearer|token|api[_-]?key|key|secret|password)"
+                  r"(\s*[:=]\s*|\s+)\S+", r"\1\2***", text)
+    text = re.sub(r"\b(sk|pk|rk|ghp|gho|ghs|ghu|glpat|xox[abpr])[-_]"
+                  r"[A-Za-z0-9_\-]{6,}", r"\1-***", text)
+    text = re.sub(r"\b[A-Za-z0-9_\-+/]{32,}={0,2}", "***", text)
+    text = re.sub(r"(?i)(?:\b[A-Z]:)?[\\/](?:Users|home)[\\/][^\\/\s]+",
+                  "~", text)
+    text = re.sub(r"(^|\s)@(?=\w)", r"\1@​", text)
+    return text
+
+
 def failure_reason(result, rc=None, answer=None):
     """One short line on why an engine call failed, or None when it did
     not: "timed out", "exit 2: <last stderr line>" or "empty answer".
@@ -41,7 +59,7 @@ def failure_reason(result, rc=None, answer=None):
         last = ""
         for line in reversed(tail.splitlines()):
             if line.strip():
-                last = line.strip()[:200]
+                last = _scrub(line.strip())[:200]
                 break
         try:
             code = int(rc)
