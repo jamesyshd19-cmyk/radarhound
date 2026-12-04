@@ -47,6 +47,18 @@ class GroupVerdictTest(unittest.TestCase):
             [entry["fp"] for entry in feedback_mod.load_feedback(self.root)],
             ["head"])
 
+    def test_own_verdict_ends_a_decline_held_as_a_repeat(self):
+        # #57: a record declined only as a repeat of another finding
+        # follows that one until it gets a verdict of its own.
+        store = findings_mod.load_store(self.store_path)
+        store["alone"]["status"] = "declined"
+        store["alone"]["repeat_of_declined"] = {"fp": "elsewhere"}
+        findings_mod.save_store(self.store_path, store)
+        feedback_mod.apply_verdict(self.root, "alone", "decline", "mine")
+        store = findings_mod.load_store(self.store_path)
+        self.assertEqual(store["alone"]["status"], "declined")
+        self.assertNotIn("repeat_of_declined", store["alone"])
+
     def test_a_verdict_on_a_member_covers_only_that_member(self):
         feedback_mod.apply_verdict(self.root, "m1", "decline")
         store = findings_mod.load_store(self.store_path)

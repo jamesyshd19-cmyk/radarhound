@@ -184,6 +184,9 @@ def apply_verdict(root, fp, verb, reason="", source=None,
                and not entry.get("superseded")]
     same_kind = bool(earlier) and earlier[-1].get("kind") == kind
     unchanged = same_kind and record.get("status") == status
+    # A verdict of its own ends a decline it only had as a repeat of
+    # another finding (#57): it no longer follows that one.
+    record.pop("repeat_of_declined", None)
     if not unchanged:
         record["status"] = status
         history = record.get("history")
@@ -205,6 +208,7 @@ def apply_verdict(root, fp, verb, reason="", source=None,
             if _last_verdict_event(member).get("group_head") != fp:
                 continue
         member["status"] = status
+        member.pop("repeat_of_declined", None)
         member_history = member.get("history")
         if not isinstance(member_history, list):
             member_history = []
