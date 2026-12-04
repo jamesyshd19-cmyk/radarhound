@@ -176,6 +176,64 @@ class LockBusyTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 3)
         self.assertEqual(lock.read_bytes(), before)
 
+    def test_busy_message_has_local_time_age_and_holder(self):
+        # #51: local clock, how long ago, and what the holder reviews.
+        from datetime import datetime
+        from radarhound.review import run_review
+        started = time.time() - 5 * 60
+        _write_lock(self.repo, {"pid": 999999999, "started": started,
+                                "argv": [], "target": "--pr 76"})
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit):
+                run_review(repo=str(self.repo), base="main", head="feat",
+                           no_fetch=True, engines=_empty_engines())
+        hhmm = datetime.fromtimestamp(started).strftime("%H:%M")
+        self.assertIn("(pid 999999999, started %s, 5 minutes ago; "
+                      "review --pr 76)" % hhmm, err.getvalue())
+
+    def test_busy_message_without_target_or_argv(self):
+        from radarhound.review import run_review
+        _write_lock(self.repo, {"pid": 7, "started": time.time(),
+                                "argv": []})
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit):
+                run_review(repo=str(self.repo), base="main", head="feat",
+                           no_fetch=True, engines=_empty_engines())
+        self.assertIn("under a minute ago; no arguments recorded",
+                      err.getvalue())
+
+    def test_lock_records_the_target(self):
+        import unittest.mock as mock
+        from radarhound import review as review_mod
+        seen = {}
+
+        def fake_impl(**kwargs):
+            lock = self.repo / ".radarhound" / "review.lock"
+            seen.update(json.loads(lock.read_text(encoding="utf-8")))
+            return {"id": "x"}
+
+        with mock.patch.object(review_mod, "_run_review_impl",
+                               side_effect=fake_impl):
+            review_mod.run_review(repo=str(self.repo), base="main",
+                                  head="feat", scope_choice="latest",
+                                  no_fetch=True, engines=_empty_engines())
+        self.assertEqual(seen["target"],
+                         "--base main --head feat --scope latest")
+
+    def test_lock_age_wording(self):
+        from radarhound import review as review_mod
+        self.assertEqual(review_mod._review_lock_age(1000, now=1030),
+                         "under a minute ago")
+        self.assertEqual(review_mod._review_lock_age(1000, now=1060),
+                         "1 minute ago")
+        self.assertEqual(review_mod._review_lock_age(0, now=1060), "?")
+        self.assertEqual(review_mod._review_lock_age(1000, now=1000 + 3 * 3600),
+                         "3 hours ago")
+        self.assertEqual(review_mod._review_lock_target(pr=5, mr=None),
+                         "--pr 5")
+
     def test_stale_lock_replaced_and_run_continues(self):
         from radarhound.review import run_review
         cfg = config_mod.load(self.repo)

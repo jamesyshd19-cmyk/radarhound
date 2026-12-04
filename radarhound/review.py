@@ -62,12 +62,62 @@ def _review_lock_limit_s(cfg):
 
 
 def _review_lock_hhmm(started):
-    """Format an epoch ``started`` as UTC ``HH:MM`` (like follow)."""
+    """Format an epoch ``started`` as local ``HH:MM``, the clock every
+    other line uses (#51)."""
     try:
-        return datetime.fromtimestamp(float(started),
-                                      timezone.utc).strftime("%H:%M")
+        return datetime.fromtimestamp(float(started)).strftime("%H:%M")
     except (TypeError, ValueError, OSError, OverflowError):
         return "?"
+
+
+def _review_lock_age(started, now=None):
+    """``"4 minutes ago"`` for an epoch ``started``, or ``"?"``."""
+    try:
+        seconds = (time.time() if now is None else now) - float(started)
+    except (TypeError, ValueError):
+        return "?"
+    if seconds < 0 or not float(started):
+        return "?"
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "under a minute ago"
+    if minutes < 120:
+        return "%d minute%s ago" % (minutes, "" if minutes == 1 else "s")
+    return "%d hours ago" % (minutes // 60)
+
+
+def _review_lock_target(base=None, head=None, pr=None, mr=None,
+                        scope_choice=None, full=False):
+    """What the review holding the lock reviews, as ``rh review`` flags
+    (#51): ``sys.argv`` is empty when the review runs from Python."""
+    parts = []
+    if pr is not None:
+        parts.append("--pr %s" % pr)
+    if mr is not None:
+        parts.append("--mr %s" % mr)
+    if base:
+        parts.append("--base %s" % base)
+    if head:
+        parts.append("--head %s" % head)
+    if scope_choice:
+        parts.append("--scope %s" % scope_choice)
+    if full:
+        parts.append("--full")
+    return " ".join(parts)
+
+
+def _review_lock_holder(data):
+    """The holder's flags from a lock payload: ``target``, else its
+    ``argv``, else ``"no arguments recorded"``."""
+    data = data if isinstance(data, dict) else {}
+    target = str(data.get("target") or "").strip()
+    if target:
+        return "review " + target
+    try:
+        argv = " ".join(str(part) for part in (data.get("argv") or []))
+    except Exception:
+        argv = ""
+    return argv.strip() or "no arguments recorded"
 
 
 def _read_review_lock_info(lock_path):
@@ -2594,7 +2644,10 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
     lock_path = root / ".radarhound" / "review.lock"
     limit_s = _review_lock_limit_s(cfg)
     payload = {"pid": os.getpid(), "started": time.time(),
-               "argv": list(sys.argv[1:])}
+               "argv": list(sys.argv[1:]),
+               "target": _review_lock_target(
+                   base=base, head=head, pr=pr, mr=mr,
+                   scope_choice=scope_choice, full=full)}
     payload_text = json.dumps(payload) + "\n"
     tmp_path = None
     try:
@@ -2673,21 +2726,18 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
             data2, readable2 = _read_review_lock_info(lock_path)
             if readable2:
                 _pid2 = (data2 or {}).get("pid", "?")
-                _hhmm2 = _review_lock_hhmm(
-                    (data2 or {}).get("started", 0))
-                try:
-                    _argv = (data2 or {}).get("argv", [])
-                    _args = " ".join(str(part) for part in (_argv or []))
-                except Exception:
-                    _args = ""
+                _started2 = (data2 or {}).get("started", 0)
+                _when2 = "%s, %s" % (_review_lock_hhmm(_started2),
+                                     _review_lock_age(_started2))
+                _holder2 = _review_lock_holder(data2)
             else:
                 _pid2 = "?"
-                _hhmm2 = "?"
-                _args = ""
+                _when2 = "?"
+                _holder2 = "lock file unreadable"
             print("radarhound: another review is running in this repo "
-                  "(pid %s, since %s, args %s); wait for it, or delete "
+                  "(pid %s, started %s; %s); wait for it, or delete "
                   ".radarhound/review.lock if that run died"
-                  % (_pid2, _hhmm2, _args),
+                  % (_pid2, _when2, _holder2),
                   file=sys.stderr)
             raise SystemExit(3)
     from . import sleepwatch
