@@ -48,7 +48,8 @@ change behaviour.
   long ago that was, and what it reviews ("started 16:08, 5 minutes ago;
   review --pr 76"). The lock file records that target, since its `argv`
   is empty when a review runs from Python or a slash command. Before, the
-  time was UTC with no age, and the arguments were often blank (#51).
+  time was UTC with no age, and the arguments were often blank. `rh
+  follow` now stamps its lines in local time too (#51).
 
 ## [0.1.6] - 2026-12-04
 

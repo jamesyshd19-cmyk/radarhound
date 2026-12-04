@@ -231,6 +231,65 @@ class LockBusyTest(unittest.TestCase):
         self.assertEqual(review_mod._review_lock_age(0, now=1060), "?")
         self.assertEqual(review_mod._review_lock_age(1000, now=1000 + 3 * 3600),
                          "3 hours ago")
+        self.assertEqual(review_mod._review_lock_age(0.5, now=0.5 + 119 * 60),
+                         "119 minutes ago")
+        self.assertEqual(review_mod._review_lock_age(0.5, now=0.5 + 120 * 60),
+                         "2 hours ago")
+        self.assertEqual(review_mod._review_lock_age(2000, now=1000), "?")
+        self.assertEqual(review_mod._review_lock_age(float("nan")), "?")
+        self.assertEqual(review_mod._review_lock_age(float("-inf")), "?")
+        self.assertEqual(review_mod._review_lock_age("x"), "?")
+
+    def test_command_line_wins_over_target(self):
+        from radarhound import review as review_mod
+        self.assertEqual(review_mod._review_lock_holder(
+            {"argv": ["review", "--pr", "76", "--post"],
+             "target": "--pr 76"}), "review --pr 76 --post")
+        self.assertEqual(review_mod._review_lock_holder(
+            {"argv": [], "target": "--pr 76"}), "review --pr 76")
+        self.assertEqual(review_mod._review_lock_holder({}),
+                         "no arguments recorded")
+
+    def test_busy_message_for_an_unreadable_fresh_lock(self):
+        from radarhound.review import run_review
+        (self.repo / ".radarhound" / "review.lock").write_bytes(b"{{{")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit):
+                run_review(repo=str(self.repo), base="main", head="feat",
+                           no_fetch=True, engines=_empty_engines())
+        self.assertIn("(pid ?, started ?; lock file unreadable)",
+                      err.getvalue())
+
+    def test_busy_message_survives_a_nan_start(self):
+        from radarhound.review import run_review
+        (self.repo / ".radarhound" / "review.lock").write_text(
+            '{"pid": 7, "started": NaN, "argv": []}\n', encoding="utf-8")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                run_review(repo=str(self.repo), base="main", head="feat",
+                           no_fetch=True, engines=_empty_engines())
+        self.assertEqual(raised.exception.code, 3)
+        self.assertIn("another review is running", err.getvalue())
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_lock_time_is_local_not_utc(self):
+        from radarhound import review as review_mod
+        old = os.environ.get("TZ")
+
+        def restore():
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+
+        self.addCleanup(restore)
+        os.environ["TZ"] = "EST+5"
+        time.tzset()
+        # 12:00 UTC is 07:00 five hours west.
+        self.assertEqual(review_mod._review_lock_hhmm(12 * 3600), "07:00")
         self.assertEqual(review_mod._review_lock_target(pr=5, mr=None),
                          "--pr 5")
 

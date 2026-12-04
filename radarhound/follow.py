@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 
@@ -136,7 +136,7 @@ def run_follow(repo, source, branch, base=None, interval_s=120, hours=8.0,
             if not isinstance(info, dict):
                 info = {}
             if info.get("already_reviewed"):
-                stamp = datetime.now(timezone.utc).strftime("%H:%M")
+                stamp = datetime.now().strftime("%H:%M")
                 _emit(out, "%s %s already reviewed in %s %s"
                       % (stamp, head[:7], info.get("id"),
                          info.get("md") or "-"))
@@ -159,7 +159,7 @@ def run_follow(repo, source, branch, base=None, interval_s=120, hours=8.0,
                 total = 0
             count = total - docs
             md_path = info.get("md") or "-"
-            stamp = datetime.now(timezone.utc).strftime("%H:%M")
+            stamp = datetime.now().strftime("%H:%M")
             _emit(out, "%s %s %s findings=%d docs=%d %s"
                   % (stamp, head[:7], status, count, docs, md_path))
             return None

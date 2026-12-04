@@ -13,6 +13,7 @@ without a passing canary entry, stops with an error (exit 3) naming
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -73,10 +74,12 @@ def _review_lock_hhmm(started):
 def _review_lock_age(started, now=None):
     """``"4 minutes ago"`` for an epoch ``started``, or ``"?"``."""
     try:
-        seconds = (time.time() if now is None else now) - float(started)
+        started = float(started)
+        seconds = (time.time() if now is None else now) - started
     except (TypeError, ValueError):
         return "?"
-    if seconds < 0 or not float(started):
+    # NaN or infinity from a hand-edited lock, a future start, or none.
+    if not math.isfinite(seconds) or seconds < 0 or not started:
         return "?"
     minutes = int(seconds // 60)
     if minutes < 1:
@@ -107,17 +110,20 @@ def _review_lock_target(base=None, head=None, pr=None, mr=None,
 
 
 def _review_lock_holder(data):
-    """The holder's flags from a lock payload: ``target``, else its
-    ``argv``, else ``"no arguments recorded"``."""
+    """The holder's flags from a lock payload: its command line when it
+    has one (every flag), else ``target``, else ``"no arguments
+    recorded"``."""
     data = data if isinstance(data, dict) else {}
-    target = str(data.get("target") or "").strip()
-    if target:
-        return "review " + target
     try:
         argv = " ".join(str(part) for part in (data.get("argv") or []))
     except Exception:
         argv = ""
-    return argv.strip() or "no arguments recorded"
+    if argv.strip():
+        return argv.strip()
+    target = str(data.get("target") or "").strip()
+    if target:
+        return "review " + target
+    return "no arguments recorded"
 
 
 def _read_review_lock_info(lock_path):
