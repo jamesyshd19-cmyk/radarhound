@@ -499,9 +499,9 @@ def incomplete_warning(record):
     n, m, unit, reason, verify_failed = summary
     if not slept and str(reason or "").startswith("engine failing"):
         if "; last: " in str(reason):
-            tail += (" The engine's own error text is in "
-                     ".radarhound/calls.jsonl; fix the cause, then run the "
-                     "review again.")
+            tail += (" Each failed call is in .radarhound/calls.jsonl "
+                     "(with the engine's last error line, when it printed "
+                     "one); fix the cause, then run the review again.")
         else:
             tail += " Run the review again."
     parts = []
