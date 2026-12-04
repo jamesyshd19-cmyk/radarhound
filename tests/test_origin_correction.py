@@ -279,7 +279,8 @@ class UncausedTest(unittest.TestCase):
         vague = [self._finding("introduced", cause, path="lib/s.ts")
                  for cause in ("unknown", "N.A.", "—", "see above",
                                "unknown/unclear", "N/A - not applicable",
-                               "lib/.env")]
+                               "lib/.env", "N.A (not applicable)",
+                               "N.A, no line")]
         root = self._finding("introduced", "other.py:3", path="lib/s.ts")
         self.assertEqual(findings_mod.correct_origins(
             vague + [root], scope, {}), 1)

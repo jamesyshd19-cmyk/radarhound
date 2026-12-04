@@ -162,6 +162,8 @@ def _uncaused(finding, files, incremental=False):
     # missed it. An extensionless file such as a Makefile keeps the word.
     if not re.search(r"(^|/)[^/]*[A-Za-z0-9_]\.[A-Za-z0-9]{1,10}$", path):
         return None
+    if path.strip(".").lower() in ("n.a", "n/a", "na"):
+        return None
     text = _norm_path(cause)
     for name in touched:
         # Whole names only: "data.py" does not name a changed "a.py".
