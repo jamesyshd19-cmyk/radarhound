@@ -4,7 +4,7 @@ What changed in each release. The newest release is first. Versions follow
 [semantic versioning](https://semver.org); before 1.0, a minor version may
 change behaviour.
 
-## Unreleased
+## [0.1.6] - 2026-12-04
 
 ### Fixed
 
@@ -60,8 +60,8 @@ change behaviour.
 
 ### Changed
 
-- `ROADMAP.md` lists 0.1.6, the second round of fixes for problems found
-  while reviewing real projects.
+- `ROADMAP.md` lists 0.1.7, the third round: report sections and lines that
+  disagree with each other, and the remaining field reports.
 
 ## [0.1.5] - 2026-12-03
 
@@ -224,6 +224,7 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.6]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.2...v0.1.3

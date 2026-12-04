@@ -13,19 +13,20 @@ and
 [`help wanted`](https://github.com/mohammedsaif1990/radarhound/labels/help%20wanted)
 are good places to start.
 
-## 0.1.6: More fixes from real reviews
+## 0.1.7: Reports that agree with themselves
 
-[Milestone 6](https://github.com/mohammedsaif1990/radarhound/milestone/6).
+[Milestone 7](https://github.com/mohammedsaif1990/radarhound/milestone/7).
 Radarhound reviews real projects every day, and each problem those reviews
-hit in Radarhound itself becomes an issue labelled `field report`. 0.1.5
-fixed the first round; this release fixes the next:
+hit in Radarhound itself becomes an issue labelled `field report`. 0.1.5 and
+0.1.6 fixed the first two rounds; this release fixes the next:
 
-- a merge-request review that ends without a report but exits 0
-- a base branch that is behind the hosted one, so the range is far too wide
-- introduced and pre-existing findings mixed up in both directions
-- report lines that tell different stories: severity on docs-only changes,
-  `Reverses:` links, a `Call:` that contradicts its Why, a classifier
-  failure with no reason
+- report sections and lines that tell different stories: pre-existing
+  findings split across sections, severity on docs-only changes, `Reverses:`
+  links, a `Call:` that contradicts its Why
+- a declined finding that comes back reworded
+- a finding that cites a line past the end of its file
+- quieter, clearer warnings: config overrides, a classifier failure, another
+  review running
 
 ## 0.2.0: Runs on every pull request
 
