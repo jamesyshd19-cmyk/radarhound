@@ -78,13 +78,16 @@ def _verdict_label(finding):
         label = str(_shown_severity(finding) or finding.get("severity") or "")
     except Exception:
         label = str(finding.get("severity") or "")
+    notes = []
     kind = finding.get("kind")
     if kind == "test":
-        label += " (tests)"
+        notes.append("tests")
     elif kind == "doc":
-        label += " (docs)"
-    elif _head_is_preexisting(finding):
-        label += " (pre-existing)"
+        notes.append("docs")
+    if _head_is_preexisting(finding):
+        notes.append("pre-existing")
+    if notes:
+        label += " (%s)" % ", ".join(notes)
     return label
 
 
