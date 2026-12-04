@@ -276,6 +276,14 @@ class UncausedTest(unittest.TestCase):
             self.assertEqual(verify_mod._norm_cause(named), named)
         self.assertEqual(verify_mod._norm_cause("none - guard deleted"),
                          "none")
+        vague = [self._finding("introduced", cause, path="lib/s.ts")
+                 for cause in ("unknown", "N.A.", "—", "see above")]
+        root = self._finding("introduced", "other.py:3", path="lib/s.ts")
+        self.assertEqual(findings_mod.correct_origins(
+            vague + [root], scope, {}), 1)
+        for kept in vague:
+            self.assertEqual(kept["origin"], "introduced", kept["cause"])
+        self.assertEqual(root["origin"], "pre-existing")
 
     def test_an_incremental_scope_is_skipped(self):
         scope = _scope()
