@@ -43,7 +43,7 @@ class CorrectOriginsTest(unittest.TestCase):
 
     def test_new_file_and_added_lines_are_introduced(self):
         new_file = self._finding("new.py", 40, 43)
-        added = self._finding("a.py", 3, 3)
+        added = self._finding("a.py", 13, 13)
         mixed = self._finding("a.py", 3, 4)
         old = self._finding("a.py", 1, 1)
         worsened = self._finding("new.py", 1, 1, origin="worsened")
@@ -79,7 +79,24 @@ class RewrittenLineTest(unittest.TestCase):
             [rewritten, both], _scope(), {"a.py": DIFF}), 0)
         self.assertEqual(rewritten["origin"], "pre-existing")
         self.assertEqual(both["origin"], "pre-existing")
-        self.assertEqual(findings_mod._rewritten_lines(DIFF), {2})
+        self.assertEqual(findings_mod._rewritten_lines(DIFF), {2, 3})
+
+    def test_runs_reset_at_context_and_hunks_and_inserts_still_count(self):
+        diff = ("@@ -1,3 +1,6 @@" + chr(10) + "-x = OUT" + chr(10)
+                + "+def helper():" + chr(10) + "+x = ROOT" + chr(10)
+                + " ctx" + chr(10) + "+fresh_one()" + chr(10)
+                + "+fresh_two()" + chr(10))
+        self.assertEqual(findings_mod._rewritten_lines(diff), {1, 2})
+        scope = SimpleNamespace(files=[SimpleNamespace(path="m.py",
+                                                       status="M")])
+        moved = {"file": "m.py", "line_start": 2, "line_end": 2,
+                 "origin": "pre-existing"}
+        inserted = {"file": "m.py", "line_start": 4, "line_end": 5,
+                    "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [moved, inserted], scope, {"m.py": diff}), 1)
+        self.assertEqual(moved["origin"], "pre-existing")
+        self.assertEqual(inserted["origin"], "introduced")
 
 
 class ReviewFindingsTest(unittest.TestCase):
@@ -185,7 +202,7 @@ class ReviewFindingsTest(unittest.TestCase):
                  "a.py": DIFF}
         first = {"file": "new.py", "line_start": 1, "line_end": 1,
                  "origin": "pre-existing"}
-        second = {"file": "a.py", "line_start": 3, "line_end": 3,
+        second = {"file": "a.py", "line_start": 13, "line_end": 13,
                   "origin": "pre-existing"}
         self.assertEqual(findings_mod.correct_origins(
             [first, second], scope, diffs), 2)

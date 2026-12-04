@@ -112,9 +112,9 @@ def _added_line_map(diff_text):
 
 
 def _rewritten_lines(diff_text):
-    """New-side numbers of added lines that replace removed ones: a run of
-    ``+`` lines right after a run of ``-`` lines is a rewrite, not new
-    code, and part of such a line can be as old as the file (#69)."""
+    """New-side numbers of added lines in a run that follows removed
+    lines: such a run may rewrite or move old code, and part of a line in
+    it can be as old as the file (#69). Pure insertions are not in it."""
     rewritten = set()
     line_no = None
     removed = 0
@@ -128,10 +128,11 @@ def _rewritten_lines(diff_text):
         if line_no is None:
             continue
         if line.startswith("+"):
-            # One added line per removed one is a rewrite; the rest are new.
+            # Every added line in a run that follows removed lines may
+            # carry old code (a rewrite, or old code moved down past an
+            # insertion), so none of them proves the cited code is new.
             if removed > 0:
                 rewritten.add(line_no)
-                removed -= 1
             line_no += 1
         elif line.startswith("-"):
             removed += 1
