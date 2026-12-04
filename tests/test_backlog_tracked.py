@@ -210,7 +210,7 @@ class OutputTest(unittest.TestCase):
         self.assertIn("## Record your verdicts", md)
         self.assertIn(
             "rh feedback abc123 accept|decline|fixed "
-            "--reason \"...\"   # Residue line", md)
+            "--reason \"...\"   # Major: Residue line", md)
 
 
 class FrontmatterQuoteGuardTest(unittest.TestCase):

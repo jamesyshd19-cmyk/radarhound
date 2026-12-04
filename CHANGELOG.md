@@ -43,6 +43,12 @@ change behaviour.
   with the engine's last stderr line (keys, tokens and home paths masked).
   That text stays local: it never reaches the report or a posted comment
   (#54).
+- "Record your verdicts" lists findings in the same order as the report
+  body, and each line starts with the severity (`Major`, `Minor (tests)`,
+  `Major (pre-existing)`). A group's line is followed by one
+  `#   covers <fingerprint>` line per similar finding, so one of them can
+  still get its own verdict. Before, the list could come in another order
+  with titles only, and a verdict landed on the wrong finding (#62).
 
 ### Changed
 

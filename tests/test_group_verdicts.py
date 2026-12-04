@@ -114,6 +114,28 @@ class VerdictListTest(unittest.TestCase):
         self.assertIn("rh feedback ccc", section)
         self.assertNotIn("Other (covers", section)
 
+    def test_lines_follow_the_body_and_name_their_severity(self):
+        # #62: the payload lists the test Minor first; the body shows the
+        # Major first, so the verdict list must too.
+        test_minor = _finding(title="Test misses the retry", line=3)
+        test_minor.update(fp="ttt", severity="Minor", kind="test",
+                          origin="introduced")
+        major = _finding(title="Save drops the total", line=9)
+        major.update(fp="mmm", severity="Major", kind="code",
+                     origin="introduced")
+        twin = _finding(title="Same, in the export", line=12)
+        twin.update(fp="www", severity="Major", kind="code",
+                    origin="introduced", group=1, group_head=False)
+        major.update(group=1, group_head=True)
+        _payload_obj, md = _payload([test_minor, twin, major])
+        section = md.split("## Record your verdicts", 1)[1]
+        self.assertLess(section.index("rh feedback mmm"),
+                        section.index("rh feedback ttt"))
+        self.assertIn("# Major: Save drops the total (covers 1 similar)",
+                      section)
+        self.assertIn("#   covers www  Major: Same, in the export", section)
+        self.assertIn("# Minor (tests): Test misses the retry", section)
+
     def test_a_member_whose_head_is_not_shown_keeps_its_line(self):
         twin = _finding(title="Same, in the export")
         twin.update(fp="bbb", group=1, group_head=False)

@@ -53,9 +53,13 @@ Ask the user which findings are real. For each verdict they give, run:
 
     {rh} feedback <fingerprint> accept|decline|fixed --reason "<their words>"
 
-The fingerprints are in the report's "Record your verdicts" section. A line
-that says "covers N similar" is one problem found N+1 times: one verdict on
-it covers them all. Record only the verdicts the user gave; never decide one
+The fingerprints are in the report's "Record your verdicts" section, in the
+same order as the report body, each with its severity (`Major`,
+`Minor (tests)`, `Major (pre-existing)`). Match a verdict to a line by its
+severity and title, never by position. A line that says "covers N similar"
+is one problem found N+1 times: one verdict on it covers them all. The
+`#   covers <fingerprint>` lines under it name each similar finding; a
+verdict on one of those fingerprints overrides the group's for that one. Record only the verdicts the user gave; never decide one
 for them. Declined findings
 are not raised again, and the verdicts become lessons for later reviews.
 

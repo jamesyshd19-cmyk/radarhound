@@ -65,6 +65,23 @@ def _shown_severity(finding):
         return None
 
 
+def _verdict_label(finding):
+    """``Major``, ``Minor (tests)``, ``Major (pre-existing)``: how a
+    verdict line names the finding it is for."""
+    try:
+        label = str(_shown_severity(finding) or finding.get("severity") or "")
+    except Exception:
+        label = str(finding.get("severity") or "")
+    kind = finding.get("kind")
+    if kind == "test":
+        label += " (tests)"
+    elif kind == "doc":
+        label += " (docs)"
+    elif _head_is_preexisting(finding):
+        label += " (pre-existing)"
+    return label
+
+
 def _head_is_preexisting(finding):
     """Return True when a head (group or single) is all pre-existing.
 
@@ -1097,7 +1114,10 @@ def render_markdown(payload, chunks, scope):
     for key in extra:
         ordered.append((key, by_severity[key]))
 
+    # The order findings appear in the body; the verdict list follows it.
+    _body_order = []
     for severity, group in ordered:
+        _body_order.extend(group)
         lines.append("## %s" % severity)
         lines.append("")
         if not group:
@@ -1120,6 +1140,7 @@ def render_markdown(payload, chunks, scope):
         )
     except Exception:
         pass
+    _body_order.extend(pre_existing)
     if not pre_existing:
         lines.append("(none)")
         lines.append("")
@@ -1193,6 +1214,7 @@ def render_markdown(payload, chunks, scope):
                      if item.get("kind") == "test"]
         _td_docs = [item for item in _td_heads
                     if item.get("kind") == "doc"]
+        _body_order.extend(_td_tests + _td_docs)
         for finding in _td_tests:
             _td_sev = _shown_severity(finding)
             try:
@@ -1359,6 +1381,26 @@ def render_markdown(payload, chunks, scope):
                     _group_sizes.get(finding["group"], 0) + 1)
                 if finding.get("group_head"):
                     _headed.add(finding["group"])
+        # Same order as the body, each line led by its severity, so a
+        # verdict cannot land on the wrong finding by position (#62).
+        _position = {id(item): index for index, item in enumerate(_body_order)}
+        _head_position = {}
+        for finding in _shown_for_verdicts:
+            if finding.get("group_head") and id(finding) in _position:
+                _head_position[finding.get("group")] = _position[id(finding)]
+
+        def _verdict_rank(item):
+            index = _position.get(id(item))
+            if index is None:
+                index = _head_position.get(item.get("group"), len(_position))
+            return index
+
+        _shown_for_verdicts = sorted(_shown_for_verdicts, key=_verdict_rank)
+        _members = {}
+        for finding in _shown_for_verdicts:
+            if ("group" in finding and finding.get("group") in _headed
+                    and not finding.get("group_head")):
+                _members.setdefault(finding.get("group"), []).append(finding)
         for finding in _shown_for_verdicts:
             _grouped = ("group" in finding
                         and finding.get("group") in _headed)
@@ -1368,12 +1410,20 @@ def render_markdown(payload, chunks, scope):
                         if _grouped else 0)
             lines.append(
                 "rh feedback %s accept|decline|fixed "
-                "--reason \"...\"   # %s%s" % (
+                "--reason \"...\"   # %s: %s%s" % (
                     finding.get("fp", ""),
+                    _verdict_label(finding),
                     finding.get("title", ""),
                     (" (covers %d similar)" % _similar) if _similar > 0
                     else "",
                 ))
+            for member in (_members.get(finding.get("group")) or []
+                           if _grouped else []):
+                # A member can still get its own verdict, which overrides
+                # the group's for that one.
+                lines.append("#   covers %s  %s: %s" % (
+                    member.get("fp", ""), _verdict_label(member),
+                    member.get("title", "")))
     else:
         lines.append("(none)")
     lines.append("")
