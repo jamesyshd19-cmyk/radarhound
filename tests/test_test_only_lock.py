@@ -240,6 +240,14 @@ class LockBusyTest(unittest.TestCase):
         self.assertEqual(review_mod._review_lock_age(float("-inf")), "?")
         self.assertEqual(review_mod._review_lock_age("x"), "?")
 
+    def test_lock_target_flags(self):
+        from radarhound import review as review_mod
+        self.assertEqual(review_mod._review_lock_target(pr=5, mr=None),
+                         "--pr 5")
+        self.assertEqual(review_mod._review_lock_target(mr=7, full=True),
+                         "--mr 7 --full")
+        self.assertEqual(review_mod._review_lock_target(), "")
+
     def test_command_line_wins_over_target(self):
         from radarhound import review as review_mod
         self.assertEqual(review_mod._review_lock_holder(
@@ -271,7 +279,8 @@ class LockBusyTest(unittest.TestCase):
                 run_review(repo=str(self.repo), base="main", head="feat",
                            no_fetch=True, engines=_empty_engines())
         self.assertEqual(raised.exception.code, 3)
-        self.assertIn("another review is running", err.getvalue())
+        self.assertIn("(pid 7, started ?, ?; no arguments recorded)",
+                      err.getvalue())
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
     def test_lock_time_is_local_not_utc(self):
@@ -290,8 +299,6 @@ class LockBusyTest(unittest.TestCase):
         time.tzset()
         # 12:00 UTC is 07:00 five hours west.
         self.assertEqual(review_mod._review_lock_hhmm(12 * 3600), "07:00")
-        self.assertEqual(review_mod._review_lock_target(pr=5, mr=None),
-                         "--pr 5")
 
     def test_stale_lock_replaced_and_run_continues(self):
         from radarhound.review import run_review
