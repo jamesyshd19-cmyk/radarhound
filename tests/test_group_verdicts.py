@@ -140,6 +140,22 @@ class RepeatVerdictTest(GroupVerdictTest):
         again = feedback_mod.apply_verdict(self.root, "m1", "fixed")
         self.assertEqual(again["already"], "group")
 
+    def test_a_repeated_head_verdict_covers_a_member_that_joined_later(self):
+        feedback_mod.apply_verdict(self.root, "alone", "accept")
+        findings_mod.record_groups(self.store_path, [
+            {"fp": "alone", "group": 2, "group_head": True},
+            {"fp": "m2", "group": 2, "group_head": False}], "r2")
+        store = findings_mod.load_store(self.store_path)
+        for fp in ("alone", "m2"):
+            store[fp]["last_review"] = "r2"
+        findings_mod.save_store(self.store_path, store)
+        item = feedback_mod.apply_verdict(self.root, "alone", "accept")
+        self.assertEqual(item["already"], "same")
+        self.assertEqual(item["group_members"], ["m2"])
+        store = findings_mod.load_store(self.store_path)
+        self.assertEqual(store["m2"]["status"], "accepted")
+        self.assertEqual(self._fps(), ["alone"])
+
     def test_the_group_check_survives_later_review_events(self):
         feedback_mod.apply_verdict(self.root, "head", "decline")
         store = findings_mod.load_store(self.store_path)

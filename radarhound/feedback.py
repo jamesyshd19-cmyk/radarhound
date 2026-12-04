@@ -149,14 +149,14 @@ def apply_verdict(root, fp, verb, reason="", source=None,
                and entry.get("kind") in ("accepted", "declined")
                and not entry.get("superseded")]
     same_kind = bool(earlier) and earlier[-1].get("kind") == kind
-    if same_kind and record.get("status") == status:
-        return {"fp": fp, "kind": kind, "status": status, "already": "same"}
-    record["status"] = status
-    history = record.get("history")
-    if not isinstance(history, list):
-        history = []
-        record["history"] = history
-    history.append({"review": "feedback", "event": status})
+    unchanged = same_kind and record.get("status") == status
+    if not unchanged:
+        record["status"] = status
+        history = record.get("history")
+        if not isinstance(history, list):
+            history = []
+            record["history"] = history
+        history.append({"review": "feedback", "event": status})
     # A group is one problem: the verdict on its head covers the other
     # members its latest report showed. They get the status only; the
     # feedback item and the lesson counts are recorded once, for the head.
@@ -179,6 +179,13 @@ def apply_verdict(root, fp, verb, reason="", source=None,
             {"review": "feedback", "event": status, "group_head": fp})
         covered.append(member_fp)
     findings_mod.save_store(store_path, store)
+    if unchanged:
+        # Nothing new for this finding, but a head still covers members
+        # that joined its group since (they were open).
+        result = {"fp": fp, "kind": kind, "status": status, "already": "same"}
+        if covered:
+            result["group_members"] = covered
+        return result
     if same_kind:
         entry = earlier[-1]
         entry["status"] = status

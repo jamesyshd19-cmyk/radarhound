@@ -492,21 +492,25 @@ def _main_feedback(args, memory_dir=None):
               "recorded" % (args.fp, item.get("status"),
                             item.get("group_head")))
         return 0
+    moved = len(item.get("group_members") or [])
+    moved_text = (" (and the %d similar finding%s in its group)"
+                  % (moved, "" if moved == 1 else "s")) if moved else ""
     if already == "same":
-        print("%s is already %s; nothing new recorded"
-              % (args.fp, item.get("status")))
+        print("%s is already %s; nothing new recorded%s"
+              % (args.fp, item.get("status"),
+                 "; it now also covers %d similar finding%s" % (
+                     moved, "" if moved == 1 else "s") if moved else ""))
         return 0
     if already == "updated":
-        print("updated %s to %s (the same kind of verdict; not counted "
-              "again)"
-              % (args.fp, item.get("status")))
+        print("updated %s to %s%s (the same kind of verdict; not counted "
+              "again)" % (args.fp, item.get("status"), moved_text))
         return 0
     if item.get("replaces"):
         print("radarhound: this replaces the earlier %s verdict on %s; its "
               "lesson counts were taken back%s" % (
                   item.get("replaces"), args.fp,
                   "; lessons already distilled from it are not removed: "
-                  "check .radarhound/memory/lessons.md" if
+                  "check lessons.md in the memory folder" if
                   item.get("replaced_distilled") else ""),
               file=sys.stderr)
     covered = len(item.get("group_members") or [])
