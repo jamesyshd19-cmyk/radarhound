@@ -1144,18 +1144,20 @@ def render_markdown(payload, chunks, scope):
         if "group" in finding and not finding.get("group_head"):
             continue
         _shown_sev = _shown_severity(finding)
-        if "kind" in finding and finding["kind"] == "doc":
-            continue
-        elif "kind" in finding and finding["kind"] == "test":
+        # A Critical or Major test or doc finding (a doc claim the code
+        # contradicts, say) counts in the severity headings like code;
+        # only Minor ones are listed under Tests and docs (#42).
+        if "kind" in finding and finding["kind"] in ("test", "doc"):
             if _shown_sev not in ("Critical", "Major"):
                 continue
         elif "kind" in finding and finding["kind"] != "code":
             continue
-        # A serious test finding that was there before the change belongs
-        # with the other pre-existing ones: the severity headings count
-        # only what the change introduced.
+        # A serious test or doc finding that was there before the change
+        # belongs with the other pre-existing ones: the severity headings
+        # count only what the change introduced.
         if _head_is_preexisting(finding) and (
-                _is_code_finding(finding) or finding.get("kind") == "test"):
+                _is_code_finding(finding)
+                or finding.get("kind") in ("test", "doc")):
             pre_existing.append(finding)
             continue
         by_severity.setdefault(_shown_sev, []).append(finding)
@@ -1187,7 +1189,7 @@ def render_markdown(payload, chunks, scope):
         if finding.get("kind") not in ("test", "doc"):
             continue
         _td_shown = _shown_severity(finding)
-        if finding.get("kind") == "test" and _td_shown in ("Critical", "Major"):
+        if _td_shown in ("Critical", "Major"):
             continue
         _td_heads.append(finding)
     # Minor test and doc findings stay under Tests and docs; this section
@@ -1297,8 +1299,7 @@ def render_markdown(payload, chunks, scope):
             lines.append(_td_line)
         if _td_docs:
             lines.append(
-                "- doc: %d plan/report wording mismatch(es) "
-                "(lowest priority)" % len(_td_docs))
+                "- doc: %d Minor doc mismatch(es)" % len(_td_docs))
             for finding in _td_docs:
                 _doc_sev = _shown_severity(finding)
                 try:

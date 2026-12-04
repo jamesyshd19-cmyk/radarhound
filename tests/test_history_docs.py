@@ -336,18 +336,32 @@ class HistoryHeaderTest(unittest.TestCase):
 
 
 class DocFoldTest(unittest.TestCase):
-    def test_major_doc_renders_only_in_fold(self):
+    def test_major_doc_counts_under_major(self):
+        # #42: a serious doc finding (a claim the code contradicts) is in
+        # the severity headings, not folded away as lowest priority.
         payload, scope = _payload(
             [_finding("notes/plan.md", "doc", severity="Major",
-                      title="DocOnlyWordMismatch")])
+                      title="DocClaimContradictsCode")])
         md = output_mod.render_markdown(payload, [], scope)
         major_section = md.split("## Major\n", 1)[1].split(
-            "## Pre-existing", 1)[0]
-        self.assertNotIn("DocOnlyWordMismatch", major_section)
-        self.assertIn(
-            "- doc: 1 plan/report wording mismatch(es) "
-            "(lowest priority)", md)
-        self.assertIn("DocOnlyWordMismatch", md)
+            "## Minor", 1)[0]
+        self.assertIn("DocClaimContradictsCode", major_section)
+        tests_docs = md.split("## Tests and docs\n", 1)[1].split(
+            "## Still open", 1)[0]
+        self.assertEqual(tests_docs.strip(), "(none)")
+        self.assertNotIn("lowest priority", md)
+
+    def test_pre_existing_major_doc_goes_to_pre_existing(self):
+        payload, scope = _payload(
+            [_finding("notes/plan.md", "doc", severity="Major",
+                      title="OldDocClaim", origin="pre-existing")])
+        md = output_mod.render_markdown(payload, [], scope)
+        major_section = md.split("## Major\n", 1)[1].split(
+            "## Minor", 1)[0]
+        self.assertNotIn("OldDocClaim", major_section)
+        pre = md.split("## Pre-existing (not from this change)", 1)[1].split(
+            "## Tests and docs", 1)[0]
+        self.assertIn("OldDocClaim", pre)
 
     def test_two_docs_and_one_test_fold(self):
         test = _finding("t_test.py", "test", title="TestHead")
@@ -362,8 +376,7 @@ class DocFoldTest(unittest.TestCase):
         self.assertEqual(lines[0], "- Minor t_test.py:1 TestHead")
         self.assertEqual(
             lines[1],
-            "- doc: 2 plan/report wording mismatch(es) "
-            "(lowest priority)")
+            "- doc: 2 Minor doc mismatch(es)")
         self.assertEqual(lines[2],
                          "  - Minor d1.md:1 DocOne (+2 similar)")
         self.assertEqual(
@@ -378,8 +391,7 @@ class DocFoldTest(unittest.TestCase):
         lines = [line for line in section.splitlines() if line.strip()]
         self.assertEqual(
             lines[0],
-            "- doc: 1 plan/report wording mismatch(es) "
-            "(lowest priority)")
+            "- doc: 1 Minor doc mismatch(es)")
         self.assertEqual(lines[1], "  - Minor d1.md:1 SoloDoc")
 
 

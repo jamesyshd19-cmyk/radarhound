@@ -27,6 +27,12 @@ change behaviour.
   has a new member stays with the change's findings, and its `Call:` line
   now says why ("pre-existing (1 similar is from this change)"); such a
   group is no longer marked "(pre-existing)" under "Tests and docs" (#61).
+- A Critical or Major doc finding (a doc claim the code contradicts, say)
+  is listed under its severity heading, or under "Pre-existing", as a
+  serious test finding already was. Only Minor doc findings stay under
+  "Tests and docs", which no longer calls them "lowest priority". Before,
+  a docs-only change could report `## Major (none)` above a list of doc
+  findings labelled Major (#42).
 
 ## [0.1.6] - 2026-12-04
 
