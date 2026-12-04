@@ -77,9 +77,59 @@ class PreExistingHeadingsTest(unittest.TestCase):
         ])
         pre = _section(text, "## Pre-existing (not from this change)",
                        "## Tests and docs")
-        self.assertEqual(pre.strip(), "(none)")
+        # #61: the empty section points at the one it would contradict.
+        self.assertEqual(
+            pre.strip(), "None among the findings above; 1 more under "
+            "Tests and docs, marked (pre-existing).")
         self.assertIn("Weak assertion (pre-existing)",
                       _section(text, "## Tests and docs", "## Still open"))
+
+    def test_section_counts_the_ones_under_tests_and_docs(self):
+        text = _render([
+            _finding("Old code bug", "code", "pre-existing", "Major"),
+            _finding("Weak assertion", "test", "pre-existing", "Minor"),
+            _finding("Stale doc line", "doc", "pre-existing", "Minor"),
+            _finding("New weak test", "test", "introduced", "Minor"),
+        ])
+        pre = _section(text, "## Pre-existing (not from this change)",
+                       "## Tests and docs")
+        self.assertIn("- Major: Old code bug (app.py:7)", pre)
+        self.assertIn("2 more under Tests and docs, marked (pre-existing).",
+                      pre)
+
+    def test_no_pointer_without_pre_existing_tests_or_docs(self):
+        text = _render([
+            _finding("New weak test", "test", "introduced", "Minor")])
+        pre = _section(text, "## Pre-existing (not from this change)",
+                       "## Tests and docs")
+        self.assertEqual(pre.strip(), "(none)")
+
+    def test_mixed_group_call_line_says_why_it_stays(self):
+        # #61: the head says pre-existing, but a member is new, so the
+        # group stays among the change's findings; its Call line says so.
+        head = _finding("Old guard missing", "code", "pre-existing", "Major",
+                        group=1, group_head=True, group_severity="Major",
+                        also=[{"title": "New guard missing",
+                               "origin": "introduced", "severity": "Major",
+                               "file": "app.py", "line_start": 30}])
+        text = _render([head])
+        major = _section(text, "## Major", "## Minor")
+        self.assertIn("Old guard missing", major)
+        self.assertIn("pre-existing (1 similar is from this change)", major)
+        pre = _section(text, "## Pre-existing (not from this change)",
+                       "## Tests and docs")
+        self.assertEqual(pre.strip(), "(none)")
+
+    def test_mixed_group_in_tests_and_docs_is_not_marked_pre_existing(self):
+        head = _finding("Weak assertions", "test", "pre-existing", "Minor",
+                        group=1, group_head=True, group_severity="Minor",
+                        also=[{"title": "New weak one",
+                               "origin": "introduced", "severity": "Minor",
+                               "file": "tests/test_new.py", "line_start": 3}])
+        text = _render([head])
+        td = _section(text, "## Tests and docs", "## Still open")
+        self.assertIn("Weak assertions", td)
+        self.assertNotIn("(pre-existing)", td)
 
     def test_with_pre_existing_off_the_block_is_shown_in_full(self):
         text = _render(

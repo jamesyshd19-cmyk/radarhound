@@ -20,6 +20,13 @@ change behaviour.
   the citation:" line in the report and in the posted comment. Before, a
   cross-file citation could point at line 769 of a 460-line file with no
   warning (#59).
+- The "Pre-existing" section counts the Minor test and doc findings that
+  were there before the change and stay under "Tests and docs" ("2 more
+  under Tests and docs, marked (pre-existing)"), instead of reading
+  "(none)" next to them. A group whose head was there before but that
+  has a new member stays with the change's findings, and its `Call:` line
+  now says why ("pre-existing (1 similar is from this change)"); such a
+  group is no longer marked "(pre-existing)" under "Tests and docs" (#61).
 
 ## [0.1.6] - 2026-12-04
 

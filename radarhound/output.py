@@ -217,6 +217,14 @@ def _call_line(finding):
             parts.append("%s (not %s: %s)" % (origin, was, corrected))
         elif origin in ("introduced", "worsened") and cause and cause != "none":
             parts.append("%s (cause %s)" % (origin, cause))
+        elif origin == "pre-existing" and not _head_is_preexisting(finding):
+            # A group stays with the change's findings when any member
+            # is new; say so, or the line contradicts the section (#61).
+            _new = sum(1 for member in (finding.get("also") or [])
+                       if not (isinstance(member, dict)
+                               and member.get("origin") == "pre-existing"))
+            parts.append("pre-existing (%d similar %s from this change)" % (
+                _new, "is" if _new == 1 else "are"))
         else:
             parts.append(str(origin))
     if stakes:
@@ -1004,7 +1012,7 @@ def render_markdown(payload, chunks, scope):
     def _render_block(severity_label, finding):
         is_code = _is_code_finding(finding)
         title_suffix = ""
-        if not is_code and finding.get("origin") == "pre-existing":
+        if not is_code and _head_is_preexisting(finding):
             title_suffix = " (pre-existing)"
         if _report_mode == "hound" and (
                 finding.get("verdict") == "UNSURE"
@@ -1172,6 +1180,22 @@ def render_markdown(payload, chunks, scope):
 
     lines.append("## Pre-existing (not from this change)")
     lines.append("")
+    _td_heads = []
+    for finding in payload["findings"]:
+        if "group" in finding and not finding.get("group_head"):
+            continue
+        if finding.get("kind") not in ("test", "doc"):
+            continue
+        _td_shown = _shown_severity(finding)
+        if finding.get("kind") == "test" and _td_shown in ("Critical", "Major"):
+            continue
+        _td_heads.append(finding)
+    # Minor test and doc findings stay under Tests and docs; this section
+    # says how many of them were there before, so it reads complete (#61).
+    _td_pre = sum(1 for item in _td_heads if _head_is_preexisting(item))
+    _td_pre_note = (
+        "%d more under Tests and docs, marked (pre-existing)." % _td_pre
+        if _td_pre else None)
     try:
         _rank = {name: index for index, name in enumerate(SEVERITY_ORDER)}
     except Exception:
@@ -1185,7 +1209,8 @@ def render_markdown(payload, chunks, scope):
         pass
     _body_order.extend(pre_existing)
     if not pre_existing:
-        lines.append("(none)")
+        lines.append(("None among the findings above; " + _td_pre_note[0].lower()
+                      + _td_pre_note[1:]) if _td_pre_note else "(none)")
         lines.append("")
     elif payload.get("pre_existing") == "on":
         try:
@@ -1232,24 +1257,19 @@ def render_markdown(payload, chunks, scope):
             lines.append("Already logged (%d): %d Critical, %d Major, %d Minor, first seen in %s" % (
                 len(_repeat_pre), _crit, _maj, _minor, ", ".join(_ids),
             ))
+        if _td_pre_note:
+            lines.append(_td_pre_note)
         lines.append("Full text: .radarhound/pre-existing.md")
         lines.append("")
     else:
         for finding in pre_existing:
             _render_block(_shown_severity(finding), finding)
+        if _td_pre_note:
+            lines.append(_td_pre_note)
+            lines.append("")
 
     lines.append("## Tests and docs")
     lines.append("")
-    _td_heads = []
-    for finding in payload["findings"]:
-        if "group" in finding and not finding.get("group_head"):
-            continue
-        if finding.get("kind") not in ("test", "doc"):
-            continue
-        _td_shown = _shown_severity(finding)
-        if finding.get("kind") == "test" and _td_shown in ("Critical", "Major"):
-            continue
-        _td_heads.append(finding)
     if not _td_heads:
         lines.append("(none)")
     else:
@@ -1272,7 +1292,7 @@ def render_markdown(payload, chunks, scope):
             )
             if _td_count:
                 _td_line += " (+%d similar)" % _td_count
-            if finding.get("origin") == "pre-existing":
+            if _head_is_preexisting(finding):
                 _td_line += " (pre-existing)"
             lines.append(_td_line)
         if _td_docs:
@@ -1293,7 +1313,7 @@ def render_markdown(payload, chunks, scope):
                 )
                 if _doc_count:
                     _doc_line += " (+%d similar)" % _doc_count
-                if finding.get("origin") == "pre-existing":
+                if _head_is_preexisting(finding):
                     _doc_line += " (pre-existing)"
                 lines.append(_doc_line)
     lines.append("")
