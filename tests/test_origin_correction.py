@@ -201,9 +201,10 @@ class UncausedTest(unittest.TestCase):
         nested = self._finding("introduced", "pkg/a.py:2")
         inside = self._finding("introduced", "a.py:2")
         prefixed = self._finding("introduced", "b/new.py:3")
+        absolute = self._finding("introduced", "/home/me/clone/a.py:4")
         unanswered = self._finding("introduced", None)
         count = findings_mod.correct_origins(
-            [none, elsewhere, nested, inside, prefixed, unanswered],
+            [none, elsewhere, nested, inside, prefixed, absolute, unanswered],
             _scope(), {"a.py": DIFF})
         self.assertEqual(count, 3)
         self.assertEqual(none["origin"], "pre-existing")
@@ -211,10 +212,11 @@ class UncausedTest(unittest.TestCase):
         self.assertEqual(elsewhere["origin"], "pre-existing")
         self.assertEqual(elsewhere["origin_was"], "worsened")
         self.assertEqual(nested["origin"], "pre-existing")
-        for kept in (inside, prefixed, unanswered):
+        self.assertIn("runner/queue.py:40", elsewhere["origin_corrected"])
+        for kept in (inside, prefixed, absolute, unanswered):
             self.assertEqual(kept["origin"], "introduced", kept.get("cause"))
-        self.assertIn("pre-existing (not worsened: its cause",
-                      output_mod._call_line(elsewhere))
+        self.assertIn("pre-existing (not worsened: its cause, "
+                      "runner/queue.py:40,", output_mod._call_line(elsewhere))
         self.assertIn("introduced (cause a.py:2)",
                       output_mod._call_line(inside))
 
