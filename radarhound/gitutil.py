@@ -38,7 +38,7 @@ def run(args, cwd=None, env=None, timeout=None):
             cwd=str(cwd) if cwd is not None else None,
             capture_output=True,
             text=True,
-            encoding="utf-8",
+            encoding="utf-8", errors="replace",
             env=merged,
             timeout=timeout,
         )

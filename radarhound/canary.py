@@ -280,7 +280,7 @@ def _git(repo, *args):
         cwd=str(repo),
         capture_output=True,
         text=True,
-        encoding="utf-8",
+        encoding="utf-8", errors="replace",
     )
     if proc.returncode != 0:
         raise RuntimeError(
@@ -350,7 +350,7 @@ def _collect_help(engine):
                 [resolved] + list(argv[1:]),
                 capture_output=True,
                 text=True,
-                encoding="utf-8",
+                encoding="utf-8", errors="replace",
                 timeout=HELP_TIMEOUT_S,
             )
         except Exception:

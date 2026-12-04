@@ -299,7 +299,7 @@ def run_stats(root, cfg=None, trend=False, usage=False, since=None,
                     argv,
                     capture_output=True,
                     text=True,
-                    encoding="utf-8",
+                    encoding="utf-8", errors="replace",
                     timeout=60,
                 )
             except Exception as exc:

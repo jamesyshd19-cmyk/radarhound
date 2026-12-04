@@ -28,6 +28,10 @@ change behaviour.
   pre-existing and the `Call:` line says why. A
   worsened finding's reason names what already failed before the change
   (#41).
+- A byte that is not UTF-8 in the output of git, `gh`, `glab` or a canary
+  (a Latin-1 file in a diff, say) is replaced instead of raising in a
+  reader thread. Before, stderr showed a traceback and that call's output
+  was lost (#53).
 
 ### Changed
 

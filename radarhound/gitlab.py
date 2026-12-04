@@ -64,7 +64,7 @@ class GlabClient:
                     args,
                     capture_output=True,
                     text=True,
-                    encoding="utf-8",
+                    encoding="utf-8", errors="replace",
                 )
             except FileNotFoundError as exc:
                 raise GlabError("glab executable not found: %s" % exc)
