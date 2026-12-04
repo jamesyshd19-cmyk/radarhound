@@ -12,6 +12,7 @@ with ``"unsure": true``.
 from __future__ import annotations
 
 import json
+import re
 
 VERDICTS = ("CONFIRMED", "REFUTED", "UNSURE")
 
@@ -179,7 +180,9 @@ def _norm_cause(value):
     if not text:
         # A blank answer is no answer, not "no changed line".
         return None
-    if text.lower() in ("none", "null", "n/a", "-"):
+    # "none", "None.", "none (the guard was deleted)", "`none`", "N/A".
+    bare = text.strip("`'\"()[]. ").lower()
+    if bare in ("-", "n/a") or re.match(r"^(none|null)\b", bare):
         return "none"
     return text
 

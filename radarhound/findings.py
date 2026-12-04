@@ -166,17 +166,20 @@ def _norm_path(name):
 def _cause_path(cause):
     """The path part of ``path:line``, ``path:12:5``, ``path#L12`` or
     ``path:12-15`` (any dash), or "" when there is none."""
-    match = re.match(r"^(.*?)(?::\s*\d|#L\d|\s|$)", _norm_path(cause))
+    text = _norm_path(cause).strip("`'\"()[]<>{}, ")
+    match = re.match(r"^(.*?)(?::\s*[+L]?\d|#L?\d|[\s,;()`'\"]|$)", text)
     return match.group(1) if match else ""
 
 
 def _is_touched(path, touched):
     """Whether ``path`` names a changed file. A diff prefix ("a/", "b/",
-    "./") or an absolute path to the clone still counts."""
+    "./") or an absolute path to the clone still counts; a relative
+    "pkg/utils.py" does not match a changed root "utils.py"."""
     if not path:
         return False
+    absolute = path.startswith("/") or bool(re.match(r"^[A-Za-z]:/", path))
     for name in touched:
-        if path == name or path.endswith("/" + name):
+        if path == name or (absolute and path.endswith("/" + name)):
             return True
         for prefix in ("./", "a/", "b/"):
             if path.startswith(prefix) and path[len(prefix):] == name:

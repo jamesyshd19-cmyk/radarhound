@@ -230,6 +230,22 @@ class UncausedTest(unittest.TestCase):
         self.assertEqual(new["origin"], "introduced")
         self.assertEqual(far["origin"], "introduced")
 
+    def test_review_round_two_forms(self):
+        # A relative path in a folder is not the changed root file.
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="utils.py", status="M", old_path=None),
+            SimpleNamespace(path="a.py", status="M", old_path=None),
+        ])
+        nested = self._finding("introduced", "none", path="pkg/utils.py")
+        quoted = [self._finding("introduced", cause, path="lib/x.py")
+                  for cause in ("`a.py:3`", "a.py:L3", "a.py:+3",
+                                "a.py, line 3", "(a.py:3)")]
+        self.assertEqual(findings_mod.correct_origins(
+            [nested] + quoted, scope, {}), 1)
+        self.assertEqual(nested["origin"], "pre-existing")
+        for kept in quoted:
+            self.assertEqual(kept["origin"], "introduced", kept["cause"])
+
     def test_an_incremental_scope_is_skipped(self):
         scope = _scope()
         scope.incremental = True
@@ -256,6 +272,11 @@ class VerifyCauseTest(unittest.TestCase):
         # A blank cause is no answer; only an explicit none is "none".
         self.assertEqual([v["cause"] for v in verdicts],
                          ["src/a.py:3", None, None, "none"])
+        for said in ("None.", "none (the guard was deleted)", "`none`",
+                     "N/A", "null"):
+            self.assertEqual(verify_mod._norm_cause(said), "none", said)
+        self.assertEqual(verify_mod._norm_cause("nonexistent.py:3"),
+                         "nonexistent.py:3")
         kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[0])
         self.assertEqual(clean["cause"], "src/a.py:3")
         kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[2])
