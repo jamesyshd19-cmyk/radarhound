@@ -42,8 +42,9 @@ def propose_call(finding):
     ``"note"`` for ``kind`` in (``"test"``, ``"doc"``), before the
     origin check (a pre-existing test or doc note is still a note);
     ``"separate task"`` when the defect predates the change;
-    ``"fix now"`` when money, stock or data is at stake or the
-    failure is silent; ``"lean"`` only for a rare, visible,
+    ``"fix now"`` when money, stock or data is at stake; ``"lean"``
+    for a rare, no-stakes finding whose fix is heavy (#44); ``"fix
+    now"`` when the failure is silent; ``"lean"`` for a rare, visible,
     no-stakes finding. Any ``None`` input falls through to
     ``"fix now"`` (never guess lean).
     """
@@ -69,9 +70,19 @@ def propose_call(finding):
         likelihood = finding.get("likelihood") if isinstance(finding, dict) else None
     except Exception:
         likelihood = None
+    try:
+        cost = finding.get("cost") if isinstance(finding, dict) else None
+    except Exception:
+        cost = None
     if origin == "pre-existing":
         return "separate task"
-    if stakes in ("money", "stock", "data") or visible is False:
+    if stakes in ("money", "stock", "data"):
+        return "fix now"
+    # A rare failure with nothing at stake whose fix is a redesign is not
+    # worth holding this change for, silent or not (#44).
+    if likelihood == "rare" and stakes == "none" and cost == "heavy":
+        return "lean"
+    if visible is False:
         return "fix now"
     if likelihood == "rare":
         return "lean"

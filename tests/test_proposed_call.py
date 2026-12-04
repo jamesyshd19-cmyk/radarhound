@@ -182,6 +182,27 @@ class ProposeCallTest(unittest.TestCase):
                        visible=False, likelihood="rare"),
             "fix now")
 
+    def test_silent_rare_no_stakes_heavy_is_lean(self):
+        # #44: rare, nothing at stake, and the fix is a redesign.
+        self.assertEqual(
+            self._call(origin="introduced", stakes="none", visible=False,
+                       likelihood="rare", cost="heavy"),
+            "lean")
+
+    def test_heavy_with_stakes_or_not_rare_is_fix_now(self):
+        self.assertEqual(
+            self._call(origin="introduced", stakes="data", visible=False,
+                       likelihood="rare", cost="heavy"),
+            "fix now")
+        self.assertEqual(
+            self._call(origin="introduced", stakes="none", visible=False,
+                       likelihood="occasional", cost="heavy"),
+            "fix now")
+        self.assertEqual(
+            self._call(origin="introduced", stakes=None, visible=False,
+                       likelihood="rare", cost="heavy"),
+            "fix now")
+
     def test_all_none_is_fix_now(self):
         self.assertEqual(findings_mod.propose_call({}), "fix now")
         self.assertEqual(self._call(), "fix now")

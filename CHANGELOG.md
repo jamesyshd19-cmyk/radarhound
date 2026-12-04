@@ -40,6 +40,10 @@ change behaviour.
   declined, and its own record is declined too. Each suppressed line now
   shows that reason. Before, only an identical fingerprint was suppressed
   (#57).
+- A rare finding with nothing at stake whose fix is heavy is proposed as
+  `lean`, even when it fails silently. Before, any silent finding was
+  `fix now`, so a rare, self-healing problem that needs a redesign was
+  counted as "1 fix now" while its own Why argued against it (#44).
 
 ## [0.1.6] - 2026-12-04
 
