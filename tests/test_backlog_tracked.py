@@ -225,6 +225,18 @@ class ReversesTest(unittest.TestCase):
         out = self._second(relation={old_fp: "repeats"})
         self.assertEqual(out["findings"][0]["repeats"][0]["review"], "r1")
 
+    def test_link_cites_the_latest_matching_review(self):
+        old_fp = self._fix_first()
+        store = findings_mod.load_store(self.store)
+        store[old_fp]["history"].append(
+            {"review": "r1b", "event": "raised"})
+        store[old_fp]["history"].append(
+            {"review": "other-branch", "event": "raised"})
+        findings_mod.save_store(self.store, store)
+        out = self._second(relation={old_fp: "reverses"},
+                           earlier_reviews=("r1", "r1b"))
+        self.assertEqual(out["findings"][0]["reverses"][0]["review"], "r1b")
+
     def test_verify_flow_links_end_to_end(self):
         from radarhound import budget as budget_mod
         from radarhound import config as config_mod
