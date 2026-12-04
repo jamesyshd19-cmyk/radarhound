@@ -56,7 +56,7 @@ Ask the user which findings are real. For each verdict they give, run:
 The fingerprints are in the report's "Record your verdicts" section, in the
 same order as the report body, each with its severity (`Major`,
 `Minor (tests)`, `Major (pre-existing)`). Match a verdict to a line by its
-severity and title, never by position. A line that says "covers N similar"
+severity and title (ask when two lines share both), never by position. A line that says "covers N similar"
 is one problem found N+1 times: one verdict on it covers them all. The
 `#   covers <fingerprint>` lines under it name each similar finding; a
 verdict on one of those fingerprints overrides the group's for that one. Record only the verdicts the user gave; never decide one

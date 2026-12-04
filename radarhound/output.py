@@ -65,6 +65,12 @@ def _shown_severity(finding):
         return None
 
 
+def _one_line(text):
+    """``text`` on one line: the verdict block is pasted into a shell,
+    so a newline in an engine-written title must not start a command."""
+    return " ".join(str(text or "").split())
+
+
 def _verdict_label(finding):
     """``Major``, ``Minor (tests)``, ``Major (pre-existing)``: how a
     verdict line names the finding it is for."""
@@ -1411,9 +1417,9 @@ def render_markdown(payload, chunks, scope):
             lines.append(
                 "rh feedback %s accept|decline|fixed "
                 "--reason \"...\"   # %s: %s%s" % (
-                    finding.get("fp", ""),
+                    _one_line(finding.get("fp", "")),
                     _verdict_label(finding),
-                    finding.get("title", ""),
+                    _one_line(finding.get("title", "")),
                     (" (covers %d similar)" % _similar) if _similar > 0
                     else "",
                 ))
@@ -1422,8 +1428,8 @@ def render_markdown(payload, chunks, scope):
                 # A member can still get its own verdict, which overrides
                 # the group's for that one.
                 lines.append("#   covers %s  %s: %s" % (
-                    member.get("fp", ""), _verdict_label(member),
-                    member.get("title", "")))
+                    _one_line(member.get("fp", "")), _verdict_label(member),
+                    _one_line(member.get("title", ""))))
     else:
         lines.append("(none)")
     lines.append("")
