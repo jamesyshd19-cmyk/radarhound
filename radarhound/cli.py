@@ -485,7 +485,29 @@ def _main_feedback(args, memory_dir=None):
             memory_dir=memory_dir)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    covered = len((item or {}).get("group_members") or [])
+    item = item or {}
+    already = item.get("already")
+    if already == "group":
+        print("%s is already %s through its group head %s; nothing new "
+              "recorded" % (args.fp, item.get("status"),
+                            item.get("group_head")))
+        return 0
+    if already == "same":
+        print("%s is already %s; nothing new recorded"
+              % (args.fp, item.get("status")))
+        return 0
+    if already == "updated":
+        print("updated %s to %s (same verdict kind; not counted again)"
+              % (args.fp, item.get("status")))
+        return 0
+    if item.get("replaces"):
+        print("radarhound: this replaces the earlier %s verdict on %s; its "
+              "lesson counts were taken back%s" % (
+                  item.get("replaces"), args.fp,
+                  " (lessons already drawn from it stay until the next "
+                  "rh learn)" if item.get("replaced_distilled") else ""),
+              file=sys.stderr)
+    covered = len(item.get("group_members") or [])
     if covered:
         print("recorded %s for %s and the %d similar finding%s in its group"
               % (args.verb, args.fp, covered, "" if covered == 1 else "s"))

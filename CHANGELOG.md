@@ -51,6 +51,12 @@ change behaviour.
   `#   covers <fingerprint>` line per similar finding, so one of them can
   still get its own verdict. Before, the list could come in another order
   with titles only, and a verdict landed on the wrong finding (#62).
+- A verdict is recorded once. `rh feedback` on a finding its group's
+  verdict already covered, or the same verdict twice, says so and records
+  nothing new. A different verdict on the same finding replaces the first:
+  the earlier item is marked superseded and its lesson counts are taken
+  back. Before, each one appended a feedback item, so a corrected mistake
+  stayed in the lessons (#55).
 
 ### Changed
 

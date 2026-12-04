@@ -97,6 +97,55 @@ class GroupVerdictTest(unittest.TestCase):
         # m1's own verdict still stands.
         self.assertEqual(store["m1"]["status"], "accepted")
 
+class RepeatVerdictTest(GroupVerdictTest):
+    """#55: no second feedback item for what is already recorded."""
+
+    def _fps(self):
+        return [entry["fp"] for entry in feedback_mod.load_feedback(self.root)
+                if not entry.get("superseded")]
+
+    def test_a_member_the_group_verdict_covered_adds_nothing(self):
+        feedback_mod.apply_verdict(self.root, "head", "fixed")
+        item = feedback_mod.apply_verdict(self.root, "m1", "fixed")
+        self.assertEqual(item["already"], "group")
+        self.assertEqual(item["group_head"], "head")
+        self.assertEqual(self._fps(), ["head"])
+
+    def test_a_member_given_another_verdict_gets_its_own(self):
+        feedback_mod.apply_verdict(self.root, "head", "fixed")
+        item = feedback_mod.apply_verdict(self.root, "m1", "decline")
+        self.assertNotIn("already", item)
+        self.assertEqual(self._fps(), ["head", "m1"])
+
+    def test_the_same_verdict_twice_is_recorded_once(self):
+        feedback_mod.apply_verdict(self.root, "alone", "accept")
+        item = feedback_mod.apply_verdict(self.root, "alone", "accept")
+        self.assertEqual(item["already"], "same")
+        updated = feedback_mod.apply_verdict(self.root, "alone", "fixed")
+        self.assertEqual(updated["already"], "updated")
+        store = findings_mod.load_store(self.store_path)
+        self.assertEqual(store["alone"]["status"], "fixed")
+        self.assertEqual(self._fps(), ["alone"])
+
+    def test_a_corrected_verdict_replaces_the_first(self):
+        from radarhound import lessons as lessons_mod
+        store = findings_mod.load_store(self.store_path)
+        store["alone"]["lessons"] = ["L1"]
+        findings_mod.save_store(self.store_path, store)
+        lessons = [{"id": "L1", "text": "t", "accepted": 0, "declined": 0}]
+        lessons_mod.save_and_regenerate(self.root, lessons)
+        feedback_mod.apply_verdict(self.root, "alone", "accept")
+        item = feedback_mod.apply_verdict(self.root, "alone", "decline")
+        self.assertEqual(item["replaces"], "accepted")
+        entries = feedback_mod.load_feedback(self.root)
+        self.assertTrue(entries[0]["superseded"])
+        self.assertTrue(entries[0]["distilled"])
+        self.assertEqual(self._fps(), ["alone"])
+        lesson = lessons_mod.get_lesson(
+            lessons_mod.load_lessons(self.root), "L1")
+        self.assertEqual((lesson["accepted"], lesson["declined"]), (0, 1))
+
+
 class VerdictListTest(unittest.TestCase):
     def test_one_line_per_group(self):
         head = _finding(title="Dialog measures the uncropped box")

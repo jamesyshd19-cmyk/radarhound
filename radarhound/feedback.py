@@ -131,6 +131,59 @@ def apply_verdict(root, fp, verb, reason="", source=None,
     else:
         status = "declined"
         kind = "declined"
+    # #55: a member its group's verdict already gave this status gets no
+    # second feedback item: that would count the problem twice.
+    _events = record.get("history")
+    _last = _events[-1] if isinstance(_events, list) and _events else {}
+    if (isinstance(_last, dict) and _last.get("group_head")
+            and record.get("status") == status):
+        return {"fp": fp, "kind": kind, "status": status,
+                "already": "group", "group_head": _last.get("group_head")}
+    # A second verdict on the same finding replaces the first: the same
+    # kind only updates the status; another kind supersedes the earlier
+    # item and takes back its lesson counts.
+    _items = load_feedback(root, memory_dir)
+    _earlier = [entry for entry in _items
+                if isinstance(entry, dict) and entry.get("fp") == fp
+                and entry.get("kind") in ("accepted", "declined")
+                and not entry.get("superseded")]
+    if _earlier and _earlier[-1].get("kind") == kind:
+        if record.get("status") == status:
+            return {"fp": fp, "kind": kind, "status": status,
+                    "already": "same"}
+        record["status"] = status
+        _history = record.get("history")
+        if not isinstance(_history, list):
+            _history = []
+            record["history"] = _history
+        _history.append({"review": "feedback", "event": status})
+        findings_mod.save_store(store_path, store)
+        return {"fp": fp, "kind": kind, "status": status,
+                "already": "updated"}
+    _was_distilled = False
+    _undo = []
+    if _earlier:
+        for entry in _earlier:
+            _was_distilled = _was_distilled or bool(entry.get("distilled"))
+            entry["superseded"] = True
+            # A superseded item is never distilled again.
+            entry["distilled"] = True
+            _undo.append(entry)
+        save_feedback(root, _items, memory_dir)
+        _field = ("declined" if _earlier[-1].get("kind") == "declined"
+                  else "accepted")
+        _ids = sorted(set(_earlier[-1].get("lessons") or []))
+        if _ids:
+            _lessons = lessons_mod.load_lessons(root, memory_dir)
+            for _lesson_id in _ids:
+                _lesson = lessons_mod.get_lesson(_lessons, _lesson_id)
+                if _lesson is None:
+                    continue
+                try:
+                    _lesson[_field] = max(0, int(_lesson.get(_field, 0)) - 1)
+                except (TypeError, ValueError):
+                    _lesson[_field] = 0
+            lessons_mod.save_and_regenerate(root, _lessons, memory_dir)
     record["status"] = status
     history = record.get("history")
     if not isinstance(history, list):
@@ -177,6 +230,10 @@ def apply_verdict(root, fp, verb, reason="", source=None,
     }
     if covered:
         item["group_members"] = covered
+    if _undo:
+        item["replaces"] = _undo[-1].get("kind")
+        if _was_distilled:
+            item["replaced_distilled"] = True
     append_feedback(root, item, memory_dir)
     if lesson_ids:
         field = "declined" if kind == "declined" else "accepted"
