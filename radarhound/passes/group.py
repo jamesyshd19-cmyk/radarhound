@@ -201,6 +201,11 @@ def group_findings(findings, engine, engine_name, cfg, snapshot, budget,
     try:
         from .. import calllog as calllog_mod
 
+        try:
+            from ..engines import failure_reason as _failure_reason
+            _why = _failure_reason(result, rc, text)
+        except Exception:
+            _why = None
         calllog_mod.record(
             calls_file,
             engine=engine_name,
@@ -215,9 +220,10 @@ def group_findings(findings, engine, engine_name, cfg, snapshot, budget,
             pass_name="hunt",
             stage="group",
             usage=getattr(result, "usage", None),
+            error=_why,
         )
         try:
-            budget.note_outcome(rc, len(text))
+            budget.note_outcome(rc, len(text), error=_why)
         except Exception:
             pass
     except Exception:

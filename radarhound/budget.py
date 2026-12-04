@@ -105,6 +105,7 @@ class Budget:
         self.calls_made = 0
         self.hit = None
         self.fail_streak = 0
+        self.last_failure = None
 
     def note_hit(self, reason):
         """Remember the first budget-stop reason."""
@@ -145,7 +146,7 @@ class Budget:
             return 0
         return left
 
-    def note_outcome(self, rc, answer_chars):
+    def note_outcome(self, rc, answer_chars, error=None):
         """Record one finished call's outcome for the fail streak.
 
         A call is failed when ``rc != 0`` or ``answer_chars == 0``;
@@ -166,6 +167,8 @@ class Budget:
                 failed = True
             if failed:
                 self.fail_streak = self.fail_streak + 1
+                if error:
+                    self.last_failure = str(error)
             else:
                 self.fail_streak = 0
         except Exception:
@@ -182,7 +185,10 @@ class Budget:
         except (TypeError, ValueError):
             streak = 0
         if limit > 0 and streak >= limit:
-            return "engine failing: %d calls in a row failed" % streak
+            text = "engine failing: %d calls in a row failed" % streak
+            if getattr(self, "last_failure", None):
+                text += "; last: %s" % self.last_failure
+            return text
         try:
             reserve = int(reserve_pct)
         except (TypeError, ValueError):

@@ -36,6 +36,11 @@ change behaviour.
   branch. Before, it could name the head of another branch's review (one
   merged into this branch) as the base to pass. A test now pins that the
   refusal exits 2 from the command line (#60).
+- An incomplete review says why its engine calls failed. When failures in
+  a row stop the engine, the warning names the last one ("timed out",
+  "exit 2: <its last stderr line>" or "empty answer") and says to run the
+  review again, and every failed call in `.radarhound/calls.jsonl` has an
+  `error` (#54).
 
 ### Changed
 

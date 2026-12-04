@@ -25,6 +25,43 @@ class EngineResult:
     usage: dict | None = None
 
 
+def failure_reason(result, rc=None, answer=None):
+    """One short line on why an engine call failed, or None when it did
+    not: "timed out", "exit 2: <last stderr line>" or "empty answer".
+
+    ``result`` is the :class:`EngineResult` (or None when the call
+    raised); ``rc`` and ``answer`` override its fields. Never raises.
+    """
+    try:
+        if rc is None:
+            rc = getattr(result, "rc", None)
+        if answer is None:
+            answer = getattr(result, "text", "") or ""
+        tail = str(getattr(result, "stderr_tail", "") or "")
+        last = ""
+        for line in reversed(tail.splitlines()):
+            if line.strip():
+                last = line.strip()[:200]
+                break
+        try:
+            code = int(rc)
+        except (TypeError, ValueError):
+            code = None
+        if code == 124:
+            reason = "timed out"
+        elif code is None:
+            reason = "no exit code"
+        elif code != 0:
+            reason = "exit %d" % code
+        elif not str(answer).strip():
+            reason = "empty answer"
+        else:
+            return None
+        return "%s: %s" % (reason, last) if last else reason
+    except Exception:
+        return None
+
+
 class Engine(Protocol):
     """One model-CLI adapter."""
 

@@ -582,6 +582,11 @@ def run_verify(findings, depth, engine, engine_name, cfg, snapshot,
             failed = (len(answer.strip()) == 0) or (
                 int(rc or 0) != 0 and set(
                     _verdict_lines(answer)) != set(range(len(batch))))
+            try:
+                from ..engines import failure_reason as _failure_reason
+                _why = _failure_reason(result, rc, answer)
+            except Exception:
+                _why = None
             calllog_mod.record(
                 calls_file,
                 engine=engine_name,
@@ -595,9 +600,11 @@ def run_verify(findings, depth, engine, engine_name, cfg, snapshot,
                 review_id=review_id,
                 pass_name="verify",
                 usage=getattr(result, "usage", None),
+                error=_why if failed else None,
             )
             try:
-                budget.note_outcome(1 if failed else 0, 0 if failed else 1)
+                budget.note_outcome(1 if failed else 0, 0 if failed else 1,
+                                    error=_why if failed else None)
             except Exception:
                 pass
             record_by_batch[number - 1] = {

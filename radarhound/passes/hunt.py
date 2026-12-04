@@ -884,6 +884,11 @@ def run_hunt(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                             or _has_done(answer))
                     except Exception:
                         _parsed = None
+                try:
+                    from ..engines import failure_reason as _failure_reason
+                    _why = _failure_reason(result, rc, answer)
+                except Exception:
+                    _why = None
                 calllog_mod.record(
                     calls_file,
                     engine=use_name,
@@ -899,9 +904,10 @@ def run_hunt(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                     stage=stage,
                     usage=getattr(result, "usage", None),
                     parsed=_parsed,
+                    error=_why,
                 )
                 try:
-                    budget.note_outcome(rc, len(answer))
+                    budget.note_outcome(rc, len(answer), error=_why)
                 except Exception:
                     pass
                 call_records.append({
@@ -1089,6 +1095,11 @@ def run_hunt(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                                 budget.note_call()
                             except Exception:
                                 pass
+                            try:
+                                from ..engines import failure_reason as _failure_reason
+                                _why_repair = _failure_reason(repair_result, repair_rc, repair_answer)
+                            except Exception:
+                                _why_repair = None
                             calllog_mod.record(
                                 calls_file,
                                 engine=use_name,
@@ -1103,10 +1114,12 @@ def run_hunt(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                                 pass_name="hunt",
                                 stage="probe-repair",
                                 usage=getattr(repair_result, "usage", None),
+                                error=_why_repair,
                             )
                             try:
                                 budget.note_outcome(
-                                    repair_rc, len(repair_answer))
+                                    repair_rc, len(repair_answer),
+                                    error=_why_repair)
                             except Exception:
                                 pass
                             call_records.append({

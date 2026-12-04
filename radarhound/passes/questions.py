@@ -1902,6 +1902,11 @@ def run_questions(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                     try:
                         from .. import calllog as _sibling_calllog
 
+                        try:
+                            from ..engines import failure_reason as _failure_reason
+                            _why_sibling = _failure_reason(_sibling_result, _sibling_rc, _sibling_answer)
+                        except Exception:
+                            _why_sibling = None
                         _sibling_calllog.record(
                             calls_file,
                             engine=ask_use_name,
@@ -1916,12 +1921,14 @@ def run_questions(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                             pass_name="hunt",
                             stage="sibling",
                             usage=getattr(_sibling_result, "usage", None),
+                            error=_why_sibling,
                         )
                     except Exception:
                         pass
                     try:
                         budget.note_outcome(
-                            _sibling_rc, len(_sibling_answer))
+                            _sibling_rc, len(_sibling_answer),
+                            error=_why_sibling)
                     except Exception:
                         pass
                     sibling_records.append({
@@ -2109,6 +2116,11 @@ def run_questions(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
             try:
                 from .. import calllog as calllog_mod
 
+                try:
+                    from ..engines import failure_reason as _failure_reason
+                    _why_triage = _failure_reason(triage_result, triage_rc, triage_answer)
+                except Exception:
+                    _why_triage = None
                 calllog_mod.record(
                     calls_file,
                     engine=triage_name,
@@ -2123,11 +2135,13 @@ def run_questions(chunks, diff_text_by_file, scope, engine, engine_name, cfg,
                     pass_name="hunt",
                     stage="triage",
                     usage=getattr(triage_result, "usage", None),
+                    error=_why_triage,
                 )
             except Exception:
                 pass
             try:
-                budget.note_outcome(triage_rc, len(triage_answer))
+                budget.note_outcome(triage_rc, len(triage_answer),
+                                    error=_why_triage)
             except Exception:
                 pass
             triage_records.append({

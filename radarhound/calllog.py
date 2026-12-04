@@ -26,6 +26,7 @@ def record(
     stage=None,
     usage=None,
     parsed=None,
+    error=None,
 ):
     """Append one JSON line for an engine call. Returns the entry dict.
 
@@ -54,6 +55,8 @@ def record(
         entry["stage"] = stage
     if parsed is not None:
         entry["parsed"] = bool(parsed)
+    if error:
+        entry["error"] = str(error)
     if isinstance(usage, dict):
         if "input" in usage:
             entry["in_tokens"] = usage["input"]
