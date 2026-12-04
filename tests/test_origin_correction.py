@@ -187,21 +187,24 @@ class ReviewFindingsTest(unittest.TestCase):
 class UncausedTest(unittest.TestCase):
     """Old code is not filed as introduced (#41, the other half)."""
 
-    def _finding(self, origin, cause):
-        finding = {"file": "a.py", "line_start": 1, "line_end": 1,
+    def _finding(self, origin, cause, path="status_card.py"):
+        finding = {"file": path, "line_start": 1, "line_end": 1,
                    "origin": origin}
         if cause is not None:
             finding["cause"] = cause
         return finding
 
-    def test_no_cause_or_an_untouched_file_means_pre_existing(self):
+    def test_an_untouched_file_with_no_or_an_untouched_cause_is_old(self):
+        # The finding's file (status_card.py) is not in the change.
         none = self._finding("introduced", "none")
         elsewhere = self._finding("worsened", "runner/queue.py:40")
         inside = self._finding("introduced", "a.py:2")
-        prefixed = self._finding("introduced", "b/new.py:3")
+        forms = [self._finding("introduced", cause) for cause in (
+            "b/new.py:3", "a.py:12:5", "a.py#L12", "a.py:12–15",
+            "/home/me/clone/a.py:4", "a.py (line 2)")]
         unanswered = self._finding("introduced", None)
         count = findings_mod.correct_origins(
-            [none, elsewhere, inside, prefixed, unanswered], _scope(),
+            [none, elsewhere, inside, unanswered] + forms, _scope(),
             {"a.py": DIFF})
         self.assertEqual(count, 2)
         self.assertEqual(none["origin"], "pre-existing")
@@ -209,22 +212,33 @@ class UncausedTest(unittest.TestCase):
         self.assertEqual(elsewhere["origin"], "pre-existing")
         self.assertEqual(elsewhere["origin_was"], "worsened")
         self.assertIn("runner/queue.py:40", elsewhere["origin_corrected"])
-        for kept in (inside, prefixed, unanswered):
-            self.assertNotEqual(kept["origin"], "pre-existing")
+        for kept in [inside, unanswered] + forms:
+            self.assertEqual(kept["origin"], "introduced", kept.get("cause"))
         self.assertIn("pre-existing (not worsened: its cause",
                       output_mod._call_line(elsewhere))
         self.assertIn("introduced (cause a.py:2)",
                       output_mod._call_line(inside))
 
-    def test_an_incremental_scope_skips_the_file_check(self):
+    def test_a_finding_in_a_changed_or_new_file_keeps_its_word(self):
+        # A deleted guard has no added line to name; a new file is new.
+        changed = self._finding("worsened", "none", path="a.py")
+        new = self._finding("introduced", "none", path="new.py")
+        far = self._finding("introduced", "other.py:9", path="new.py")
+        self.assertEqual(findings_mod.correct_origins(
+            [changed, new, far], _scope(), {"a.py": DIFF}), 0)
+        self.assertEqual(changed["origin"], "worsened")
+        self.assertEqual(new["origin"], "introduced")
+        self.assertEqual(far["origin"], "introduced")
+
+    def test_an_incremental_scope_is_skipped(self):
         scope = _scope()
         scope.incremental = True
         elsewhere = self._finding("introduced", "earlier.py:5")
         none = self._finding("introduced", "none")
         self.assertEqual(findings_mod.correct_origins(
-            [elsewhere, none], scope, {"a.py": DIFF}), 1)
+            [elsewhere, none], scope, {"a.py": DIFF}), 0)
         self.assertEqual(elsewhere["origin"], "introduced")
-        self.assertEqual(none["origin"], "pre-existing")
+        self.assertEqual(none["origin"], "introduced")
 
 
 class VerifyCauseTest(unittest.TestCase):
@@ -235,10 +249,13 @@ class VerifyCauseTest(unittest.TestCase):
                 '{"index":1,"verdict":"CONFIRMED","why":"y","evidence":[],'
                 '"origin":"worsened","cause":""}\n'
                 '{"index":2,"verdict":"CONFIRMED","why":"z","evidence":[],'
-                '"origin":"introduced"}\n')
-        verdicts = verify_mod.parse_verdicts(text, 3)
+                '"origin":"introduced"}\n'
+                '{"index":3,"verdict":"CONFIRMED","why":"w","evidence":[],'
+                '"origin":"introduced","cause":"None"}\n')
+        verdicts = verify_mod.parse_verdicts(text, 4)
+        # A blank cause is no answer; only an explicit none is "none".
         self.assertEqual([v["cause"] for v in verdicts],
-                         ["src/a.py:3", "none", None])
+                         ["src/a.py:3", None, None, "none"])
         kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[0])
         self.assertEqual(clean["cause"], "src/a.py:3")
         kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[2])

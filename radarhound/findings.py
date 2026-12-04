@@ -132,34 +132,56 @@ def _uncaused(finding, files, incremental=False):
     """Why an ``introduced`` or ``worsened`` finding is old code, or None.
 
     The verifier names the changed line that causes the defect
-    (``cause``). It is old code when the verifier named none, or named a
-    file this change does not touch. A missing ``cause`` (an older
-    engine answer) leaves the verifier's word alone. An incremental
-    scope lists only the latest push, so the file check is skipped.
+    (``cause``). It is old code only when the change does not touch the
+    finding's own file, and the verifier named no cause or a cause in
+    another untouched file. A finding in a changed file keeps the
+    verifier's word: a deleted guard has no added line to name. A missing
+    ``cause`` (an older engine answer) leaves it alone too. An
+    incremental scope lists only the latest push, so it is skipped.
     """
     cause = finding.get("cause")
-    if not cause or not files:
+    if not cause or not files or incremental:
         return None
-    if cause == "none":
-        return "the verifier named no changed line on its failing path"
-    if incremental:
-        return None
-    path = str(cause).replace(chr(92), "/").strip()
-    head, sep, tail = path.rpartition(":")
-    if sep and tail.strip().split("-")[0].isdigit():
-        path = head
-    # "a/x.py" may be a diff prefix or a real folder: either form counts.
-    candidates = {path}
-    candidates |= {path[2:] for prefix in ("./", "a/", "b/")
-                   if path.startswith(prefix)}
     touched = set()
     for item in files:
         for name in (getattr(item, "path", None), getattr(item, "old_path", None)):
             if name:
-                touched.add(str(name).replace(chr(92), "/"))
-    if not path or candidates & touched:
+                touched.add(_norm_path(name))
+    if _is_touched(_norm_path(finding.get("file")), touched):
         return None
-    return "its cause, %s, is in a file this change does not touch" % cause
+    if cause == "none":
+        return ("the verifier named no changed line on its failing path, "
+                "and the change does not touch this file")
+    path = _cause_path(cause)
+    if not path or _is_touched(path, touched):
+        return None
+    return ("its cause, %s, is in a file this change does not touch, nor "
+            "is this one" % cause)
+
+
+def _norm_path(name):
+    return str(name or "").replace(chr(92), "/").strip()
+
+
+def _cause_path(cause):
+    """The path part of ``path:line``, ``path:12:5``, ``path#L12`` or
+    ``path:12-15`` (any dash), or "" when there is none."""
+    match = re.match(r"^(.*?)(?::\s*\d|#L\d|\s|$)", _norm_path(cause))
+    return match.group(1) if match else ""
+
+
+def _is_touched(path, touched):
+    """Whether ``path`` names a changed file. A diff prefix ("a/", "b/",
+    "./") or an absolute path to the clone still counts."""
+    if not path:
+        return False
+    for name in touched:
+        if path == name or path.endswith("/" + name):
+            return True
+        for prefix in ("./", "a/", "b/"):
+            if path.startswith(prefix) and path[len(prefix):] == name:
+                return True
+    return False
 
 
 def correct_origins(findings, scope, diff_text_by_file):

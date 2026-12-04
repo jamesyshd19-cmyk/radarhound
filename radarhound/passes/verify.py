@@ -168,14 +168,18 @@ def _norm_why_call(value):
 
 def _norm_cause(value):
     """Return the ``path:line`` the verifier blames on the change,
-    ``"none"`` when it named none, or None when it did not answer."""
+    ``"none"`` when it said none, or None when it did not answer (or
+    left it blank)."""
     if value is None:
         return None
     try:
         text = str(value).strip().replace("\\", "/")
     except Exception:
         return None
-    if text.lower() in ("", "none", "null", "n/a", "-"):
+    if not text:
+        # A blank answer is no answer, not "no changed line".
+        return None
+    if text.lower() in ("none", "null", "n/a", "-"):
         return "none"
     return text
 
