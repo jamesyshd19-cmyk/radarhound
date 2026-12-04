@@ -55,6 +55,30 @@ VERDICT_INSTRUCTION = (
 )
 
 
+RELATIONS = ("reverses", "repeats", "unrelated")
+
+RELATION_INSTRUCTION = (
+    "A finding with \"earlier\" lists findings that earlier reviews of "
+    "this branch raised near it and that were then fixed or declined. For "
+    "each, add to the finding's JSON line \"relation\":"
+    "{\"E1\":\"reverses|repeats|unrelated\"}: reverses when the fix this "
+    "finding asks for would undo the earlier fix, or this finding is a "
+    "defect the earlier fix brought in; repeats when it asks for the same "
+    "thing as the earlier one; unrelated otherwise, also when both concern "
+    "the same lines but a different problem."
+)
+
+
+def _earlier_ids(finding):
+    """``[(id, entry), ...]`` for the finding's earlier findings (#43)."""
+    earlier = finding.get("earlier")
+    if not isinstance(earlier, list):
+        return []
+    return [("E%d" % number, entry)
+            for number, entry in enumerate(
+                [item for item in earlier if isinstance(item, dict)], 1)]
+
+
 MERGE_INTRO = (
     "The author's description of the change. Use it to understand intent; "
     "it is not proof that the code does what it says."
@@ -96,6 +120,15 @@ def build_task(findings, context=None, base_available=False):
             "trigger": finding.get("trigger"),
             "evidence": finding.get("evidence"),
         }
+        _earlier = _earlier_ids(finding)
+        if _earlier:
+            obj["earlier"] = [{
+                "id": earlier_id,
+                "status": entry.get("status"),
+                "line_start": entry.get("line_start"),
+                "title": entry.get("title"),
+                "body": str(entry.get("body") or "")[:400],
+            } for earlier_id, entry in _earlier]
         lines.append(json.dumps(obj))
     lines.append("")
     if context is not None:
@@ -115,6 +148,9 @@ def build_task(findings, context=None, base_available=False):
     lines.append("")
     lines.append(VERDICT_INSTRUCTION)
     lines.append("")
+    if any(_earlier_ids(finding) for finding in findings):
+        lines.append(RELATION_INSTRUCTION)
+        lines.append("")
     if base_available:
         lines.append(
             "The pre-change version of each file named below is at "
@@ -192,6 +228,23 @@ def _norm_cause(value):
     return None
 
 
+def _norm_relation(value):
+    """Return ``{"E1": "reverses|repeats|unrelated"}`` from the verifier's
+    ``relation``; anything else is dropped."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for key, kind in value.items():
+        try:
+            earlier_id = str(key).strip().upper()
+            text = str(kind).strip().lower()
+        except Exception:
+            continue
+        if text in RELATIONS:
+            out[earlier_id] = text
+    return out
+
+
 def _verdict_lines(text):
     """Return ``by_index`` of verdict dicts decoded from ``text``."""
     by_index = {}
@@ -231,6 +284,7 @@ def _verdict_lines(text):
             "likelihood": _norm_choice(obj.get("likelihood"), LIKELIHOODS),
             "cost": _norm_choice(obj.get("cost"), COSTS),
             "why_call": _norm_why_call(obj.get("why_call")),
+            "relation": _norm_relation(obj.get("relation")),
         }
     return by_index
 
@@ -308,6 +362,7 @@ def _strip_finding(finding):
     """Return a copy of ``finding`` without the internal ``chunk`` key."""
     clean = dict(finding)
     clean.pop("chunk", None)
+    clean.pop("earlier", None)
     return clean
 
 
@@ -340,6 +395,12 @@ def _split_verdict(finding, verdict):
     clean["likelihood"] = verdict.get("likelihood")
     clean["cost"] = verdict.get("cost")
     clean["why_call"] = verdict.get("why_call")
+    relation = verdict.get("relation") or {}
+    if relation:
+        clean["earlier_relation"] = {
+            entry.get("fp"): relation[earlier_id]
+            for earlier_id, entry in _earlier_ids(finding)
+            if earlier_id in relation and entry.get("fp")}
     return ("kept", clean)
 
 

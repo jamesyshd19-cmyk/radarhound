@@ -141,34 +141,120 @@ class ReversesTest(unittest.TestCase):
         findings_mod.save_store(self.store, store)
         return fp
 
-    def test_nearby_new_finding_reverses(self):
+    def _second(self, line=59, relation=None, earlier_reviews=("r1",)):
+        new = _finding(title="New different ask", line=line, name="F")
+        if relation is not None:
+            new["earlier_relation"] = relation
+        return findings_mod.apply_review(
+            self.store, "r2", [new], ["F"], self.tmp, carry_from=None,
+            earlier_reviews=(set(earlier_reviews)
+                             if earlier_reviews is not None else None))
+
+    def test_verifier_says_reverses(self):
         old_fp = self._fix_first()
-        new = _finding(title="New different ask", line=59, name="F")
-        out = findings_mod.apply_review(
-            self.store, "r2", [new], ["F"], self.tmp,
-            carry_from=None, earlier_reviews={"r1"})
+        out = self._second(relation={old_fp: "reverses"})
         reverses = out["findings"][0].get("reverses")
         self.assertEqual(
             reverses, [{"fp": old_fp, "title": "Old ask", "review": "r1"}])
         store = findings_mod.load_store(self.store)
         record = store[out["findings"][0]["fp"]]
         self.assertEqual(record["reverses"], [old_fp])
+        self.assertNotIn("earlier_relation", record)
+        self.assertNotIn("earlier_relation", out["findings"][0])
+
+    def test_nearness_alone_links_nothing(self):
+        # #43: a nearby fixed finding with no word from the verifier
+        # (an unrelated ask, or a failed verify) is not a reversal.
+        self._fix_first()
+        self.assertIsNone(self._second()["findings"][0].get("reverses"))
+
+    def test_unrelated_links_nothing(self):
+        old_fp = self._fix_first()
+        out = self._second(relation={old_fp: "unrelated"})
+        self.assertIsNone(out["findings"][0].get("reverses"))
+        self.assertIsNone(out["findings"][0].get("repeats"))
+
+    def test_same_ask_repeats(self):
+        old_fp = self._fix_first()
+        out = self._second(relation={old_fp: "repeats"})
+        self.assertIsNone(out["findings"][0].get("reverses"))
+        self.assertEqual(out["findings"][0]["repeats"], [
+            {"fp": old_fp, "title": "Old ask", "review": "r1",
+             "status": "fixed"}])
 
     def test_far_line_is_none(self):
-        self._fix_first()
-        new = _finding(title="New different ask", line=90, name="F")
-        out = findings_mod.apply_review(
-            self.store, "r2", [new], ["F"], self.tmp,
-            carry_from=None, earlier_reviews={"r1"})
+        old_fp = self._fix_first()
+        out = self._second(line=90, relation={old_fp: "reverses"})
         self.assertIsNone(out["findings"][0].get("reverses"))
 
     def test_no_earlier_reviews_is_none(self):
-        self._fix_first()
-        new = _finding(title="New different ask", line=59, name="F")
-        out = findings_mod.apply_review(
-            self.store, "r2", [new], ["F"], self.tmp,
-            carry_from=None, earlier_reviews=None)
+        old_fp = self._fix_first()
+        out = self._second(relation={old_fp: "reverses"},
+                           earlier_reviews=None)
         self.assertIsNone(out["findings"][0].get("reverses"))
+
+    def test_attach_earlier_lists_nearby_fixed(self):
+        old_fp = self._fix_first()
+        near = _finding(title="New different ask", line=59, name="F")
+        far = _finding(title="Far ask", line=90, name="F")
+        findings_mod.attach_earlier(
+            self.store, [near, far], self.tmp, {"r1"})
+        self.assertEqual([entry["fp"] for entry in near["earlier"]],
+                         [old_fp])
+        self.assertEqual(near["earlier"][0]["status"], "fixed")
+        self.assertNotIn("earlier", far)
+
+    def test_attach_earlier_skips_own_record(self):
+        # The same finding fixed before is a regression, not a reversal.
+        old_fp = self._fix_first()
+        again = _finding(title="Old ask", line=56, name="F")
+        findings_mod.attach_earlier(self.store, [again], self.tmp, {"r1"})
+        self.assertNotIn("earlier", again)
+        self.assertTrue(old_fp)
+
+
+class RelationVerifyTest(unittest.TestCase):
+    def _finding(self):
+        finding = _finding(title="New ask", line=59, name="F")
+        finding["earlier"] = [
+            {"fp": "fpA", "title": "Old A", "body": "a", "status": "fixed",
+             "line_start": 56},
+            {"fp": "fpB", "title": "Old B", "body": "b",
+             "status": "declined", "line_start": 60},
+        ]
+        return finding
+
+    def test_task_lists_earlier_and_asks(self):
+        from radarhound.passes import verify as verify_mod
+        task = verify_mod.build_task([self._finding()])
+        self.assertIn('"id": "E1"', task)
+        self.assertIn('"id": "E2"', task)
+        self.assertNotIn("fpA", task)
+        self.assertIn("reverses|repeats|unrelated", task)
+
+    def test_task_without_earlier_does_not_ask(self):
+        from radarhound.passes import verify as verify_mod
+        task = verify_mod.build_task([_finding()])
+        self.assertNotIn("reverses|repeats|unrelated", task)
+
+    def test_relation_maps_ids_to_fingerprints(self):
+        from radarhound.passes import verify as verify_mod
+        answer = ('{"index":0,"verdict":"CONFIRMED","why":"w",'
+                  '"relation":{"E1":"Reverses","e2":"unrelated",'
+                  '"E3":"reverses","E4":"maybe"}}')
+        verdict = verify_mod.parse_verdicts(answer, 1)[0]
+        kind, clean = verify_mod._split_verdict(self._finding(), verdict)
+        self.assertEqual(kind, "kept")
+        self.assertEqual(clean["earlier_relation"],
+                         {"fpA": "reverses", "fpB": "unrelated"})
+        self.assertNotIn("earlier", clean)
+
+    def test_no_relation_no_key(self):
+        from radarhound.passes import verify as verify_mod
+        answer = '{"index":0,"verdict":"CONFIRMED","why":"w"}'
+        verdict = verify_mod.parse_verdicts(answer, 1)[0]
+        _kind, clean = verify_mod._split_verdict(self._finding(), verdict)
+        self.assertNotIn("earlier_relation", clean)
 
 
 class OutputTest(unittest.TestCase):
@@ -202,6 +288,17 @@ class OutputTest(unittest.TestCase):
         self.assertIn(
             "- Residue line (a.py:2) -> backlog X50; "
             "reverses abc123, root backlog X50", md)
+
+    def test_repeats_line(self):
+        finding = _finding(title="Residue line")
+        finding["fp"] = "def456"
+        finding["repeats"] = [{"fp": "abc123", "title": "Add\na bound",
+                               "review": "r1", "status": "declined"}]
+        _payload_text, md = _payload([finding])
+        self.assertIn(
+            "Repeats: the earlier pass's finding abc123 \"Add a bound\" "
+            "(review r1, declined); the same ask came back.", md)
+        self.assertNotIn("Reverses:", md)
 
     def test_record_your_verdicts_line(self):
         finding = _finding(title="Residue line")

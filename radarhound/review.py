@@ -2222,6 +2222,28 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             probe_chunks = []
         calls.extend(hunt_calls)
         deduped_findings, deduped_count = findings_mod.dedupe(hunt_findings)
+        try:
+            _reviews_scan = root / ".radarhound" / "reviews"
+            _branch_review_ids = set()
+            if _reviews_scan.is_dir():
+                for _rp in _reviews_scan.glob("*.json"):
+                    try:
+                        _rd = json.loads(
+                            _rp.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    if (isinstance(_rd, dict)
+                            and _rd.get("branch") == state_key
+                            and _rd.get("id")):
+                        _branch_review_ids.add(_rd.get("id"))
+        except OSError:
+            _branch_review_ids = set()
+        try:
+            findings_mod.attach_earlier(
+                root / ".radarhound" / "findings.jsonl",
+                deduped_findings, snap, _branch_review_ids)
+        except Exception:
+            pass
         kept, refuted, verify_calls = verify_mod.run_verify(
             deduped_findings, decision.depth, verify_engine, verify_name,
             cfg, snap, budget, calls_file, review_id,
@@ -2251,22 +2273,6 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                 root, review_id, _pre_range, kept, snap)
             kept = [finding for finding in kept
                     if not output_mod._head_is_preexisting(finding)]
-        try:
-            _reviews_scan = root / ".radarhound" / "reviews"
-            _branch_review_ids = set()
-            if _reviews_scan.is_dir():
-                for _rp in _reviews_scan.glob("*.json"):
-                    try:
-                        _rd = json.loads(
-                            _rp.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        continue
-                    if (isinstance(_rd, dict)
-                            and _rd.get("branch") == state_key
-                            and _rd.get("id")):
-                        _branch_review_ids.add(_rd.get("id"))
-        except OSError:
-            _branch_review_ids = set()
         if _scope_choice_str == "latest":
             _carry_from = _branch_review_ids
         else:

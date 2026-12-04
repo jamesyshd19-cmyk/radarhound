@@ -1061,6 +1061,19 @@ def render_markdown(payload, chunks, scope):
                     _line += (" Look for the shared root (a backlog row, "
                               "or a rule two places disagree on).")
                 lines.append(_line)
+        _repeats = finding.get("repeats") if isinstance(finding, dict) else None
+        if isinstance(_repeats, list):
+            for _entry in _repeats:
+                if not isinstance(_entry, dict):
+                    continue
+                lines.append(
+                    "Repeats: the earlier pass's finding %s \"%s\" "
+                    "(review %s, %s); the same ask came back." % (
+                        _entry.get("fp", ""),
+                        _one_line(_entry.get("title", "")),
+                        _entry.get("review", ""),
+                        _entry.get("status", ""),
+                    ))
         verdict = finding.get("verdict", "")
         if finding.get("unsure"):
             lines.append("Verdict: UNSURE (needs a human look)")

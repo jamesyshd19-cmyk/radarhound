@@ -549,6 +549,85 @@ def snapshot_lines(snapshot_dir, file_path):
     return [line.strip() for line in text.splitlines()]
 
 
+NEAR_LINES = 20
+EARLIER_LIMIT = 5
+
+
+def nearby_earlier(store, file_path, line_start, earlier_reviews,
+                   exclude_fp=None):
+    """Fixed or declined records of ``file_path`` within NEAR_LINES of
+    ``line_start`` that an earlier review in ``earlier_reviews`` saw,
+    nearest first: ``[(fp, record), ...]`` ([] without earlier reviews).
+    """
+    try:
+        earlier = set(earlier_reviews) if earlier_reviews is not None else None
+    except TypeError:
+        earlier = None
+    if not earlier:
+        return []
+    out = []
+    for old_fp, old in (store or {}).items():
+        try:
+            if old_fp == exclude_fp:
+                continue
+            if old.get("status") not in ("fixed", "declined"):
+                continue
+            if str(old.get("file", "")) != str(file_path):
+                continue
+            try:
+                old_line = int(old.get("line_start", 0))
+            except (TypeError, ValueError):
+                continue
+            distance = abs(old_line - int(line_start or 0))
+            if distance > NEAR_LINES:
+                continue
+            if not any(isinstance(item, dict)
+                       and item.get("review") in earlier
+                       for item in (old.get("history") or [])):
+                continue
+        except Exception:
+            continue
+        out.append((distance, old_fp, old))
+    out.sort(key=lambda item: (item[0], item[1]))
+    return [(old_fp, old) for _distance, old_fp, old in out]
+
+
+def attach_earlier(store_path, findings, snapshot_dir, earlier_reviews,
+                   limit=EARLIER_LIMIT):
+    """Give each finding ``earlier``: up to ``limit`` nearby fixed or
+    declined findings of earlier reviews, for the verifier to judge
+    (#43). Findings without any get no key."""
+    try:
+        store = load_store(store_path)
+    except Exception:
+        return
+    if not store:
+        return
+    for finding in findings or []:
+        try:
+            file_path = str(finding.get("file", ""))
+            try:
+                line_start = int(finding.get("line_start", 0))
+            except (TypeError, ValueError):
+                line_start = 0
+            anchor_text, _sha1 = anchor_for(
+                snapshot_dir, file_path, line_start)
+            own_fp = fingerprint(
+                file_path, finding.get("title", ""), anchor_text)
+            near = nearby_earlier(store, file_path, line_start,
+                                  earlier_reviews, exclude_fp=own_fp)
+        except Exception:
+            continue
+        if near:
+            finding["earlier"] = [{
+                "fp": old_fp,
+                "title": old.get("title"),
+                "body": old.get("body"),
+                "status": old.get("status"),
+                "line_start": old.get("line_start"),
+            } for old_fp, old in near[:limit]]
+
+
 def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, carry_from=None, earlier_reviews=None):
     """Fold one review's findings into the store.
 
@@ -557,9 +636,11 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
     (each with its ``fp``; regressions carry ``"regression": True``),
     ``suppressed`` the declined ones, and ``still_open`` the recurring
     open ones. Persists the updated store atomically. When carry_from (a set of earlier review ids) is given, also returns carried open records this run did not see.
-    When earlier_reviews (a set of earlier review ids) is given, a new
-    finding near a fixed-or-declined earlier record of the same file
-    carries ``reverses`` (B31).
+    A new finding carries ``reverses`` (or ``repeats``) for each fixed
+    or declined earlier record near it that the verifier said its ask
+    undoes (or makes again): ``earlier_relation`` maps the earlier fp
+    to ``reverses|repeats|unrelated`` (B31, #43). Nearness alone links
+    nothing.
     """
     store = load_store(store_path)
     scope_set = {str(path) for path in scope_paths}
@@ -587,6 +668,10 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
         fp = fingerprint(file_path, finding.get("title", ""), anchor_text)
         seen.add(fp)
         incoming_lessons = clean_lessons(finding.get("lessons"))
+        # The verifier's word on each nearby earlier finding (#43); it
+        # stays out of the report and the store.
+        _relation = finding.pop("earlier_relation", None)
+        finding.pop("earlier", None)
         record = store.get(fp)
         if record is None:
             record = {
@@ -612,40 +697,23 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
                 "why_call": finding.get("why_call"),
                 "call": finding.get("call"),
             }
-            try:
-                _earlier = set(earlier_reviews) if earlier_reviews is not None else None
-            except TypeError:
-                _earlier = None
             _reverses = []
-            if _earlier is not None:
-                for _old_fp, _old in store.items():
-                    try:
-                        if _old.get("status") not in ("fixed", "declined"):
-                            continue
-                        if str(_old.get("file", "")) != file_path:
-                            continue
-                        try:
-                            _old_line = int(_old.get("line_start", 0))
-                        except (TypeError, ValueError):
-                            continue
-                        if abs(_old_line - line_start) > 20:
-                            continue
-                        _history = _old.get("history") or []
-                        _seen_earlier = False
-                        for _item in _history:
-                            if (isinstance(_item, dict)
-                                    and _item.get("review") in _earlier):
-                                _seen_earlier = True
-                                break
-                        if not _seen_earlier:
-                            continue
-                    except Exception:
-                        continue
-                    _reverses.append({
+            _repeats = []
+            if isinstance(_relation, dict) and _relation:
+                for _old_fp, _old in nearby_earlier(
+                        store, file_path, line_start, earlier_reviews,
+                        exclude_fp=fp):
+                    _kind = _relation.get(_old_fp)
+                    _entry = {
                         "fp": _old_fp,
                         "title": _old.get("title"),
                         "review": _old.get("last_review"),
-                    })
+                    }
+                    if _kind == "reverses":
+                        _reverses.append(_entry)
+                    elif _kind == "repeats":
+                        _entry["status"] = _old.get("status")
+                        _repeats.append(_entry)
             store[fp] = record
             reported = dict(finding)
             reported["fp"] = fp
@@ -653,6 +721,9 @@ def apply_review(store_path, review_id, findings, scope_paths, snapshot_dir, car
             if _reverses:
                 reported["reverses"] = _reverses
                 record["reverses"] = [entry["fp"] for entry in _reverses]
+            if _repeats:
+                reported["repeats"] = _repeats
+                record["repeats"] = [entry["fp"] for entry in _repeats]
             shown.append(reported)
             continue
         record["last_review"] = review_id

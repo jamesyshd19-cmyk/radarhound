@@ -4,6 +4,17 @@ What changed in each release. The newest release is first. Versions follow
 [semantic versioning](https://semver.org); before 1.0, a minor version may
 change behaviour.
 
+## [Unreleased]
+
+### Fixed
+
+- `Reverses:` links only findings whose asks really conflict. Before, a new
+  finding was linked to every fixed or declined finding of an earlier
+  review within 20 lines of it, whatever it asked. Now the verifier sees
+  those earlier findings and says, for each, whether the new ask undoes
+  that fix (`Reverses:`), makes the same ask again (a new `Repeats:` line,
+  with the earlier finding's status), or is unrelated (no line) (#43).
+
 ## [0.1.6] - 2026-12-04
 
 ### Fixed
