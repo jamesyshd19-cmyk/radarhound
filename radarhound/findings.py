@@ -157,9 +157,10 @@ def _uncaused(finding, files, incremental=False):
     path = _cause_path(cause)
     if not path or _is_touched(path, touched):
         return None
-    # Only a cause that reads as a file path ("unknown", "N.A." and "—"
-    # do not) is evidence the change missed it.
-    if "/" not in path and not re.search(r"\.[A-Za-z0-9]{1,10}$", path):
+    # Only a cause that names a file with an extension ("unknown",
+    # "unknown/unclear", "N.A." and "—" do not) is evidence the change
+    # missed it. An extensionless file such as a Makefile keeps the word.
+    if not re.search(r"(^|/)[^/]*[A-Za-z0-9_]\.[A-Za-z0-9]{1,10}$", path):
         return None
     text = _norm_path(cause)
     for name in touched:
