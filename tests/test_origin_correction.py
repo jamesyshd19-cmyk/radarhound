@@ -43,7 +43,7 @@ class CorrectOriginsTest(unittest.TestCase):
 
     def test_new_file_and_added_lines_are_introduced(self):
         new_file = self._finding("new.py", 40, 43)
-        added = self._finding("a.py", 2, 3)
+        added = self._finding("a.py", 3, 3)
         mixed = self._finding("a.py", 3, 4)
         old = self._finding("a.py", 1, 1)
         worsened = self._finding("new.py", 1, 1, origin="worsened")
@@ -66,6 +66,20 @@ class CorrectOriginsTest(unittest.TestCase):
         findings_mod.correct_origins([finding], _scope(), {})
         self.assertIn("introduced (not pre-existing: the file is new in "
                       "this change)", output_mod._call_line(finding))
+
+
+class RewrittenLineTest(unittest.TestCase):
+    def test_a_rewritten_line_keeps_the_verifier_word(self):
+        # #69: "-two" became "+TWO"; the cited part may be the old half.
+        rewritten = {"file": "a.py", "line_start": 2, "line_end": 2,
+                     "origin": "pre-existing"}
+        both = {"file": "a.py", "line_start": 2, "line_end": 3,
+                "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [rewritten, both], _scope(), {"a.py": DIFF}), 0)
+        self.assertEqual(rewritten["origin"], "pre-existing")
+        self.assertEqual(both["origin"], "pre-existing")
+        self.assertEqual(findings_mod._rewritten_lines(DIFF), {2})
 
 
 class ReviewFindingsTest(unittest.TestCase):
@@ -171,7 +185,7 @@ class ReviewFindingsTest(unittest.TestCase):
                  "a.py": DIFF}
         first = {"file": "new.py", "line_start": 1, "line_end": 1,
                  "origin": "pre-existing"}
-        second = {"file": "a.py", "line_start": 2, "line_end": 3,
+        second = {"file": "a.py", "line_start": 3, "line_end": 3,
                   "origin": "pre-existing"}
         self.assertEqual(findings_mod.correct_origins(
             [first, second], scope, diffs), 2)

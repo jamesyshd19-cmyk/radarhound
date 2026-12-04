@@ -19,7 +19,9 @@ change behaviour.
 - A finding on code the change added is never filed as pre-existing. When
   the verifier says pre-existing but the finding's file is new in the
   change, or every line it cites was added by it, the finding counts as
-  introduced, and its `Call:` line says why (#41).
+  introduced, and its `Call:` line says why (#41). A line the change
+  rewrote does not count as added: the part it cites may be the old half
+  (#69).
 - Old code is not filed as introduced. The verifier now names the changed
   line that causes an introduced or worsened finding (`cause`: exactly
   `path:line`, or `none`; any other answer is ignored), shown on the

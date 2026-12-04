@@ -111,6 +111,38 @@ def _added_line_map(diff_text):
     return added
 
 
+def _rewritten_lines(diff_text):
+    """New-side numbers of added lines that replace removed ones: a run of
+    ``+`` lines right after a run of ``-`` lines is a rewrite, not new
+    code, and part of such a line can be as old as the file (#69)."""
+    rewritten = set()
+    line_no = None
+    removed = 0
+    for line in str(diff_text or "").split(chr(10)):
+        line = line[:-1] if line.endswith(chr(13)) else line
+        if line.startswith("@@"):
+            match = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+            line_no = int(match.group(1)) if match else None
+            removed = 0
+            continue
+        if line_no is None:
+            continue
+        if line.startswith("+"):
+            # One added line per removed one is a rewrite; the rest are new.
+            if removed > 0:
+                rewritten.add(line_no)
+                removed -= 1
+            line_no += 1
+        elif line.startswith("-"):
+            removed += 1
+        elif line.startswith("\\"):
+            continue
+        else:
+            removed = 0
+            line_no += 1
+    return rewritten
+
+
 def _diff_line_texts(diff_text, sign):
     """The stripped, non-blank texts of the lines a diff adds (``+``)
     or removes (``-``), file headers left out."""
@@ -265,6 +297,11 @@ def correct_origins(findings, scope, diff_text_by_file):
             why = "the file is new in this change"
         else:
             if cited is None or not all(number in added for number in cited):
+                continue
+            # A rewritten line is not proof of new code: the cited part may
+            # be the half the change kept.
+            if any(number in _rewritten_lines(texts.get(path, ""))
+                   for number in cited):
                 continue
             why = "every line it cites was added by this change"
         finding["origin"] = "introduced"
