@@ -127,6 +127,44 @@ class RepeatVerdictTest(GroupVerdictTest):
         self.assertEqual(store["alone"]["status"], "fixed")
         self.assertEqual(self._fps(), ["alone"])
 
+    def test_a_same_kind_update_on_the_head_moves_its_members(self):
+        feedback_mod.apply_verdict(self.root, "head", "accept")
+        item = feedback_mod.apply_verdict(self.root, "head", "fixed",
+                                          "shipped in v2")
+        self.assertEqual(item["already"], "updated")
+        store = findings_mod.load_store(self.store_path)
+        self.assertEqual(store["m1"]["status"], "fixed")
+        entries = feedback_mod.load_feedback(self.root)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["reason"], "shipped in v2")
+        again = feedback_mod.apply_verdict(self.root, "m1", "fixed")
+        self.assertEqual(again["already"], "group")
+
+    def test_the_group_check_survives_later_review_events(self):
+        feedback_mod.apply_verdict(self.root, "head", "decline")
+        store = findings_mod.load_store(self.store_path)
+        store["m1"]["history"].append({"review": "r2", "event": "suppressed"})
+        findings_mod.save_store(self.store_path, store)
+        item = feedback_mod.apply_verdict(self.root, "m1", "decline")
+        self.assertEqual(item["already"], "group")
+
+    def test_every_superseded_item_gives_back_its_counts(self):
+        from radarhound import lessons as lessons_mod
+        store = findings_mod.load_store(self.store_path)
+        store["alone"]["lessons"] = ["L1"]
+        findings_mod.save_store(self.store_path, store)
+        lessons_mod.save_and_regenerate(
+            self.root, [{"id": "L1", "text": "t", "accepted": 2,
+                         "declined": 0}])
+        for _ in range(2):  # a store from before this fix: two accepts
+            feedback_mod.append_feedback(self.root, {
+                "fp": "alone", "kind": "accepted", "lessons": ["L1"],
+                "distilled": False})
+        feedback_mod.apply_verdict(self.root, "alone", "decline")
+        lesson = lessons_mod.get_lesson(
+            lessons_mod.load_lessons(self.root), "L1")
+        self.assertEqual((lesson["accepted"], lesson["declined"]), (0, 1))
+
     def test_a_corrected_verdict_replaces_the_first(self):
         from radarhound import lessons as lessons_mod
         store = findings_mod.load_store(self.store_path)

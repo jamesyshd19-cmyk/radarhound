@@ -497,15 +497,17 @@ def _main_feedback(args, memory_dir=None):
               % (args.fp, item.get("status")))
         return 0
     if already == "updated":
-        print("updated %s to %s (same verdict kind; not counted again)"
+        print("updated %s to %s (the same kind of verdict; not counted "
+              "again)"
               % (args.fp, item.get("status")))
         return 0
     if item.get("replaces"):
         print("radarhound: this replaces the earlier %s verdict on %s; its "
               "lesson counts were taken back%s" % (
                   item.get("replaces"), args.fp,
-                  " (lessons already drawn from it stay until the next "
-                  "rh learn)" if item.get("replaced_distilled") else ""),
+                  "; lessons already distilled from it are not removed: "
+                  "check .radarhound/memory/lessons.md" if
+                  item.get("replaced_distilled") else ""),
               file=sys.stderr)
     covered = len(item.get("group_members") or [])
     if covered:

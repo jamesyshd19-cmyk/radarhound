@@ -611,27 +611,29 @@ def learn_from_gitlab(root, mr, cfg=None, client=None, memory_dir=None):
                     continue
                 if decline_re.search(note_body):
                     try:
-                        feedback_mod.apply_verdict(
+                        _applied = feedback_mod.apply_verdict(
                             root, fp, "decline", note_body[:300],
                             "%s!%d#n%s" % (repo_label, mr_number, note_id),
                             memory_dir=memory_dir,
                         )
                     except KeyError:
                         continue
-                    summary["declined"] += 1
+                    if not (_applied or {}).get("already"):
+                        summary["declined"] += 1
                     newly_seen.add(note_id)
                 elif "fixed" in note_body.lower() or (
                         note.get("system")
                         and _is_changed_line_note(note)):
                     try:
-                        feedback_mod.apply_verdict(
+                        _applied = feedback_mod.apply_verdict(
                             root, fp, "accept", note_body[:300],
                             "%s!%d#n%s" % (repo_label, mr_number, note_id),
                             memory_dir=memory_dir,
                         )
                     except KeyError:
                         continue
-                    summary["accepted"] += 1
+                    if not (_applied or {}).get("already"):
+                        summary["accepted"] += 1
                     newly_seen.add(note_id)
             continue
         if first.get("type") != "DiffNote" or author not in users:
@@ -725,7 +727,7 @@ def learn_from_gitlab(root, mr, cfg=None, client=None, memory_dir=None):
             if item.get("decline_note") is not None:
                 if fp:
                     try:
-                        feedback_mod.apply_verdict(
+                        _applied = feedback_mod.apply_verdict(
                             root, fp, "decline",
                             (item["decline_note"].get("body") or "")[:300],
                             source,
@@ -734,7 +736,8 @@ def learn_from_gitlab(root, mr, cfg=None, client=None, memory_dir=None):
                     except KeyError:
                         pass
                     else:
-                        summary["declined"] += 1
+                        if not (_applied or {}).get("already"):
+                            summary["declined"] += 1
                         _record_bot_paired(root, fp, key, memory_dir)
             else:
                 if fp:
