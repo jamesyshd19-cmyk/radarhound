@@ -362,6 +362,20 @@ class DocFoldTest(unittest.TestCase):
         pre = md.split("## Pre-existing (not from this change)", 1)[1].split(
             "## Tests and docs", 1)[0]
         self.assertIn("OldDocClaim", pre)
+        # Listed once: not under Tests and docs, and not in the count of
+        # pre-existing findings left there.
+        tests_docs = md.split("## Tests and docs\n", 1)[1].split(
+            "## Still open", 1)[0]
+        self.assertEqual(tests_docs.strip(), "(none)")
+        self.assertNotIn("under Tests and docs", pre)
+
+    def test_critical_doc_counts_under_critical(self):
+        payload, scope = _payload(
+            [_finding("notes/plan.md", "doc", severity="Critical",
+                      title="DocSaysNoAuthNeeded")])
+        md = output_mod.render_markdown(payload, [], scope)
+        critical = md.split("## Critical\n", 1)[1].split("## Major", 1)[0]
+        self.assertIn("DocSaysNoAuthNeeded", critical)
 
     def test_two_docs_and_one_test_fold(self):
         test = _finding("t_test.py", "test", title="TestHead")
