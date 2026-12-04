@@ -79,9 +79,11 @@ def bad_cites_line(finding):
         return None
     shown = []
     for item in bad:
-        cite, _sep, rest = _one_line(item).partition(" (")
+        cite, sep, rest = _one_line(item).rpartition(" (the file has ")
+        if not sep:
+            cite, rest = _one_line(item), ""
         shown.append("`%s`%s" % (cite.replace("`", ""),
-                                 " (" + rest if rest else ""))
+                                 sep + rest if sep else ""))
     return ("Check the citation: %s %s past the end of the file, so the "
             "line it means is elsewhere." % (
                 ", ".join(shown), "is" if len(bad) == 1 else "are"))

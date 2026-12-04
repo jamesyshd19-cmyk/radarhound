@@ -140,6 +140,11 @@ class RenderTest(unittest.TestCase):
             bad_cites=["radarhound/__init__.py:900 (the file has 3 lines)"]))
         self.assertIn("`radarhound/__init__.py:900`", line)
 
+    def test_path_with_parenthesis_stays_in_the_code_span(self):
+        line = output_mod.bad_cites_line(_finding(
+            bad_cites=["docs/a (old).md:50 (the file has 3 lines)"]))
+        self.assertIn("`docs/a (old).md:50` (the file has 3 lines)", line)
+
     def test_github_comment_carries_it(self):
         payload = {"id": "r1", "findings": [_finding(bad_cites=self.BAD)]}
         body = github_mod.comment_body(payload, "o/r", "a" * 40)
