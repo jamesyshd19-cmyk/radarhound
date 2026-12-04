@@ -157,8 +157,12 @@ def _uncaused(finding, files, incremental=False):
     path = _cause_path(cause)
     if not path or _is_touched(path, touched):
         return None
-    if any(name in _norm_path(cause) for name in touched):
-        return None
+    text = _norm_path(cause)
+    for name in touched:
+        # Whole names only: "data.py" does not name a changed "a.py".
+        if re.search(r"(?<![A-Za-z0-9_.\-])" + re.escape(name)
+                     + r"(?![A-Za-z0-9_\-])", text):
+            return None
     return ("its cause, %s, is in a file this change does not touch, nor "
             "is this one" % cause)
 

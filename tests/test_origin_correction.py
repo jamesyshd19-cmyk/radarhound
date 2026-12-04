@@ -264,6 +264,19 @@ class UncausedTest(unittest.TestCase):
         self.assertEqual(prose["origin"], "introduced")
         self.assertEqual(far["origin"], "pre-existing")
 
+    def test_review_round_four_forms(self):
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="a.py", status="M", old_path=None),
+        ])
+        data = self._finding("introduced", "lib/data.py:4", path="lib/s.ts")
+        self.assertEqual(findings_mod.correct_origins([data], scope, {}), 1)
+        self.assertEqual(data["origin"], "pre-existing")
+        from radarhound.passes import verify as verify_mod
+        for named in ("null-safety.ts:4", "none-shall-pass.py:1"):
+            self.assertEqual(verify_mod._norm_cause(named), named)
+        self.assertEqual(verify_mod._norm_cause("none - guard deleted"),
+                         "none")
+
     def test_an_incremental_scope_is_skipped(self):
         scope = _scope()
         scope.incremental = True

@@ -184,7 +184,7 @@ def _norm_cause(value):
     # "`none`", "N/A"; not "null check removed at a.py:3".
     bare = text.strip("`'\"()[]. ").lower()
     if bare in ("-", "n/a") or re.match(
-            r"^(none|null)(\s*[(:\-–—].*)?$", bare):
+            r"^(none|null)(\s*[(:].*|\s+[-–—]\s.*)?$", bare):
         return "none"
     return text
 
