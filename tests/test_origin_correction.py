@@ -303,9 +303,11 @@ class VerifyCauseTest(unittest.TestCase):
         # A blank cause is no answer; only an explicit none is "none".
         self.assertEqual([v["cause"] for v in verdicts],
                          ["src/a.py:3", None, None, "none"])
-        for said in ("None.", "none (the guard was deleted)", "`none`",
-                     "N/A", "null"):
+        for said in ("None.", "none (the guard was deleted)", "`none`"):
             self.assertEqual(verify_mod._norm_cause(said), "none", said)
+        # A placeholder is no answer, which keeps the verifier's origin.
+        for placeholder in ("N/A", "null", "-", "``"):
+            self.assertIsNone(verify_mod._norm_cause(placeholder), placeholder)
         for named in ("nonexistent.py:3", "null check removed at src/a.py:3",
                       "none_of_these.py:2"):
             self.assertEqual(verify_mod._norm_cause(named), named)

@@ -181,10 +181,11 @@ def _norm_cause(value):
         # A blank answer is no answer, not "no changed line".
         return None
     # "none", "None.", "none (the guard was deleted)", "none: ...",
-    # "`none`", "N/A"; not "null check removed at a.py:3".
+    # "`none`" say no changed line; "null", "n/a" and "-" are no answer.
     bare = text.strip("`'\"()[]. ").lower()
-    if bare in ("-", "n/a") or re.match(
-            r"^(none|null)(\s*[(:].*|\s+[-–—]\s.*)?$", bare):
+    if bare in ("", "-", "n/a", "null"):
+        return None
+    if re.match(r"^none(\s*[(:].*|\s+[-–—]\s.*)?$", bare):
         return "none"
     return text
 
