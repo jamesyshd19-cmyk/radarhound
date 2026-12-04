@@ -77,10 +77,14 @@ def bad_cites_line(finding):
     bad = finding.get("bad_cites") if isinstance(finding, dict) else None
     if not isinstance(bad, list) or not bad:
         return None
+    shown = []
+    for item in bad:
+        cite, _sep, rest = _one_line(item).partition(" (")
+        shown.append("`%s`%s" % (cite.replace("`", ""),
+                                 " (" + rest if rest else ""))
     return ("Check the citation: %s %s past the end of the file, so the "
             "line it means is elsewhere." % (
-                ", ".join(_one_line(item) for item in bad),
-                "is" if len(bad) == 1 else "are"))
+                ", ".join(shown), "is" if len(bad) == 1 else "are"))
 
 
 def _verdict_label(finding):

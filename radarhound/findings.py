@@ -555,17 +555,27 @@ def _cite_path(text):
 
 def flag_bad_citations(findings, snapshot_dir):
     """Give each finding ``bad_cites``: every ``path:line`` it cites (its
-    location, evidence, body, trigger, reason) whose line is past the end
-    of that file in the reviewed tree, as ``"path:N (the file has M
-    lines)"`` (#59). A path that is not in the tree is left alone.
-    Returns the number of findings flagged."""
+    location, evidence, body, reason) whose line is past the end of that
+    file in the reviewed tree, as ``"path:N (the file has M lines)"``
+    (#59). The trigger is not read: its scenarios are often made up. A
+    path that is not a regular file inside the tree (``..``, a symlink, a
+    URL) is left alone, and so is a bare file name unless it is the
+    finding's own file. Returns the number of findings flagged."""
     counts = {}
+    try:
+        root = os.path.realpath(str(snapshot_dir))
+    except (OSError, ValueError):
+        return 0
 
     def line_count(path):
         if path not in counts:
             try:
-                target = Path(snapshot_dir) / path
-                if not target.is_file():
+                parts = path.split("/")
+                target = os.path.realpath(os.path.join(root, *parts))
+                if (".." in parts or os.path.isabs(path)
+                        or os.path.commonpath([root, target]) != root
+                        or os.path.islink(os.path.join(root, *parts))
+                        or not os.path.isfile(target)):
                     counts[path] = None
                 else:
                     with open(target, "rb") as handle:
@@ -594,12 +604,18 @@ def flag_bad_citations(findings, snapshot_dir):
             texts.extend(str(item) for item in evidence)
         elif evidence:
             texts.append(str(evidence))
-        for key in ("body", "trigger", "why_call"):
+        for key in ("body", "why_call"):
             if finding.get(key):
                 texts.append(str(finding.get(key)))
         for text in texts:
             for match in _CITE_RE.finditer(text):
                 path = _cite_path(match.group(1))
+                if "/" not in path:
+                    # A bare name means the finding's own file or is
+                    # ambiguous; the root file of that name is a guess.
+                    if path != file_path.rsplit("/", 1)[-1]:
+                        continue
+                    path = file_path
                 cites.append((path, int(match.group(2))))
                 if match.group(3):
                     cites.append((path, int(match.group(3))))

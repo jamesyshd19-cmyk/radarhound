@@ -75,6 +75,40 @@ class FlagTest(unittest.TestCase):
         findings_mod.flag_bad_citations([finding], self.tmp)
         self.assertNotIn("bad_cites", finding)
 
+    def test_outside_the_tree_is_left_alone(self):
+        outside = self.tmp.parent / ("rh-outside-%s.txt" % self.tmp.name)
+        outside.write_text("x"+chr(10), encoding="utf-8")
+        self.addCleanup(outside.unlink)
+        finding = _finding(evidence=["../../%s:50" % outside.name],
+                           body="See ../../%s:60." % outside.name)
+        findings_mod.flag_bad_citations([finding], self.tmp / "src")
+        self.assertNotIn("bad_cites", finding)
+
+    def test_symlink_is_left_alone(self):
+        import os
+        try:
+            os.symlink(str(self.tmp / "src" / "lib.py"),
+                       str(self.tmp / "src" / "link.py"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not available")
+        finding = _finding(evidence=["src/link.py:50"])
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertNotIn("bad_cites", finding)
+
+    def test_bare_name_means_the_findings_own_file(self):
+        (self.tmp / "app.py").write_text("one"+chr(10), encoding="utf-8")
+        (self.tmp / "lib.py").write_text("one"+chr(10), encoding="utf-8")
+        finding = _finding(body="app.py:9 is fine; lib.py:9 is ambiguous; "
+                                "app.py:30 is past the end.")
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["bad_cites"],
+                         ["src/app.py:30 (the file has 10 lines)"])
+
+    def test_trigger_is_not_read(self):
+        finding = _finding(trigger="A finding cites src/lib.py:900.")
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertNotIn("bad_cites", finding)
+
     def test_stale_flag_is_cleared(self):
         finding = _finding(bad_cites=["old"])
         findings_mod.flag_bad_citations([finding], self.tmp)
@@ -88,7 +122,7 @@ class RenderTest(unittest.TestCase):
         self.assertIsNone(output_mod.bad_cites_line(_finding()))
         self.assertEqual(
             output_mod.bad_cites_line(_finding(bad_cites=self.BAD)),
-            "Check the citation: src/lib.py:769 (the file has 3 lines) is "
+            "Check the citation: `src/lib.py:769` (the file has 3 lines) is "
             "past the end of the file, so the line it means is elsewhere.")
         two = output_mod.bad_cites_line(
             _finding(bad_cites=self.BAD + ["src/app.py:40 (x)"]))
@@ -98,17 +132,22 @@ class RenderTest(unittest.TestCase):
         from tests.test_backlog_tracked import _payload
         _payload_obj, md = _payload([_finding(bad_cites=self.BAD)])
         evidence = md.index("Evidence: src/app.py:3")
-        check = md.index("Check the citation: src/lib.py:769")
+        check = md.index("Check the citation: `src/lib.py:769`")
         self.assertLess(evidence, check)
+
+    def test_dunder_path_stays_literal(self):
+        line = output_mod.bad_cites_line(_finding(
+            bad_cites=["radarhound/__init__.py:900 (the file has 3 lines)"]))
+        self.assertIn("`radarhound/__init__.py:900`", line)
 
     def test_github_comment_carries_it(self):
         payload = {"id": "r1", "findings": [_finding(bad_cites=self.BAD)]}
         body = github_mod.comment_body(payload, "o/r", "a" * 40)
-        self.assertIn("**Check the citation: src/lib.py:769", body)
+        self.assertIn("**Check the citation: `src/lib.py:769`", body)
 
     def test_gitlab_block_carries_it(self):
         block = review_mod._finding_md_block(_finding(bad_cites=self.BAD))
-        self.assertIn("Check the citation: src/lib.py:769", block)
+        self.assertIn("Check the citation: `src/lib.py:769`", block)
 
 
 if __name__ == "__main__":
