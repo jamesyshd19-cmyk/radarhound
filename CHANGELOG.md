@@ -24,9 +24,11 @@ change behaviour.
   review quietly ran ask and triage on a fallback. The message now gives
   one command for every engine the config uses that has not passed yet,
   for example `rh canary claude claude-opus` (#122).
-- The `Proposed:` line counted only findings with their own heading, so a
-  report with grouped findings showed fewer than its JSON held. It now
-  adds how many more are listed as "Also:" under a group's heading (#123).
+- The `Proposed:` line counts code findings only, so a report with
+  grouped, pre-existing or test findings seemed to have fewer than its
+  JSON held. A `Findings:` line under it now adds up to every finding:
+  code (and how many of them are pre-existing), tests and docs, and
+  those grouped with another finding (#123).
 - `rh follow --base` with a name that is not in the clone failed every
   tick until the follower timed out, and `--once` exited 0. It now stops
   at once with exit 2 and the branches that exist, and a failed `--once`

@@ -409,10 +409,31 @@ class ScopeCarryTest(unittest.TestCase):
                       "raised again, so it may be fixed", md)
 
     def test_carried_note_names_a_pre_existing_finding(self):
+        # Through the store, not a hand-built record: the keys and the
+        # origin value are the ones apply_review writes.
+        import tempfile
+        from radarhound import findings as findings_mod
         from radarhound import output as output_mod
+        from radarhound.passes import verify as verify_mod
+
+        self.assertIn("pre-existing", verify_mod.ORIGINS)
+        tmp = Path(tempfile.mkdtemp(prefix="rh-test-carry-"))
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        (tmp / "snap").mkdir()
+        (tmp / "snap" / "old.py").write_text("x = 1" + chr(10),
+                                             encoding="utf-8")
+        store = tmp / "findings.jsonl"
+        findings_mod.apply_review(
+            store, "r1", [{"file": "old.py", "line_start": 1,
+                           "title": "Old leak", "severity": "Minor",
+                           "origin": "pre-existing"}],
+            ["new.py"], str(tmp / "snap"))
+        folded = findings_mod.apply_review(
+            store, "r2", [], ["new.py"], str(tmp / "snap"),
+            carry_from={"r1"})
+        self.assertEqual(len(folded["carried"]), 1)
         self.assertEqual(
-            output_mod.carried_note({"first_review": "r1",
-                                     "origin": "pre-existing"}),
+            output_mod.carried_note(folded["carried"][0]),
             "carried from review r1; pre-existing, outside this change; "
             "not re-checked in this range")
 
