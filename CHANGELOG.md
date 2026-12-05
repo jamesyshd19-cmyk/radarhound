@@ -4,7 +4,7 @@ What changed in each release. The newest release is first. Versions follow
 [semantic versioning](https://semver.org); before 1.0, a minor version may
 change behaviour.
 
-## [Unreleased]
+## [0.1.7] - 2026-12-05
 
 ### Fixed
 
@@ -63,6 +63,11 @@ change behaviour.
   included), not for engines the run never calls. Before, the config was read several times per
   review and each warning repeated, for engines the run never used too
   (#49).
+
+### Changed
+
+- `ROADMAP.md` starts at 0.2.0, the next release: reviews on every pull
+  request.
 
 ## [0.1.6] - 2026-12-04
 
@@ -284,6 +289,7 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.7]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.3...v0.1.4
