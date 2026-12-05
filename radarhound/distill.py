@@ -406,9 +406,18 @@ def _engine_for(cfg):
     return engines_mod.get_engine(name, cfg), name
 
 
-def _distill_error(result):
+def _distill_error(result, done=True):
+    """Why a distill call failed, or None: a call that raised says so, a
+    failed exit gives failure_reason, and a clean exit whose answer has
+    no done line says that (#117)."""
+    raised = getattr(result, "raised", None)
+    if raised:
+        return raised
     from .engines import failure_reason as _failure_reason
-    return _failure_reason(result)
+    why = _failure_reason(result)
+    if why:
+        return why
+    return None if done else "the answer had no done line"
 
 
 def run_distillation(root, cfg=None, engine=None, memory_dir=None):
@@ -460,11 +469,15 @@ def run_distillation(root, cfg=None, engine=None, memory_dir=None):
                 result = engine.run(
                     task, workdir, "none", None, None, DISTILL_TASK_NAME)
             except Exception as exc:
-                from .engines import EngineResult
+                from .engines import EngineResult, raised_reason
 
                 result = EngineResult(
                     text="", seconds=0.0, rc=1,
                     stderr_tail=str(exc)[-2000:])
+                result.raised = raised_reason(exc)
+            text = getattr(result, "text", "") or ""
+            ops, done = parse_ops(text)
+            _why = _distill_error(result, done)
             calllog.record(
                 calls_file,
                 engine=engine_name,
@@ -478,19 +491,14 @@ def run_distillation(root, cfg=None, engine=None, memory_dir=None):
                 review_id="learn",
                 pass_name="distill",
                 usage=getattr(result, "usage", None),
-                error=_distill_error(result),
+                error=_why,
             )
-            text = getattr(result, "text", "") or ""
-            ops, done = parse_ops(text)
             if getattr(result, "rc", 0) != 0 or not done:
                 failed += 1
                 if not first_error:
                     # Scrubbed last line with "exit N"/"timed out", as
                     # the classifiers do (#117).
-                    from .engines import failure_reason as _failure_reason
-                    first_error = (
-                        _failure_reason(result)
-                        or "the answer had no done line")[:200]
+                    first_error = (_why or "failed")[:200]
                 continue
             counts = apply_ops(lessons, batch, ops)
             total_added += counts[0]
@@ -516,7 +524,8 @@ def run_distillation(root, cfg=None, engine=None, memory_dir=None):
     else:
         reasons = "none"
     if failed:
-        err_part = (first_error or "")[:200]
+        err_part = "%s; run `rh canary %s` to check the engine; the calls "             "are in .radarhound/calls.jsonl" % (
+                (first_error or "failed")[:200], engine_name)
     else:
         err_part = "none"
     print(
