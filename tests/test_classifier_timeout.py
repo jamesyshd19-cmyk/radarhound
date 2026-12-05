@@ -373,7 +373,8 @@ class ClassifierNoteTest(unittest.TestCase):
         doctype_mod.LAST_NOTE = "the doc classifier (x) failed (exit 1)"
         notes = review_mod._add_classifier_note(["other"])
         self.assertEqual(notes, ["other", doctype_mod.LAST_NOTE])
-        self.assertEqual(review_mod._add_classifier_note(notes), notes)
+        review_mod._add_classifier_note(notes)
+        self.assertEqual(notes, ["other", doctype_mod.LAST_NOTE])
         doctype_mod.LAST_NOTE = None
         self.assertEqual(review_mod._add_classifier_note([]), [])
         source = Path(review_mod.__file__).read_text(encoding="utf-8")
