@@ -207,6 +207,26 @@ def apply_verdict(root, fp, verb, reason="", source=None,
     # A member that already has a verdict of its own keeps it; one whose
     # status came from an earlier verdict on this head follows the new one.
     covered = []
+    released = []
+    if own:
+        # A head judged alone no longer covers its group: members whose
+        # status came from its earlier verdict are open again, so none
+        # keeps a verdict no feedback item backs (#145 review).
+        for member_fp in findings_mod.current_group_members(record):
+            member = store.get(member_fp)
+            if member_fp == fp or not isinstance(member, dict):
+                continue
+            if member.get("status", "open") == "open":
+                continue
+            if _last_verdict_event(member).get("group_head") != fp:
+                continue
+            member["status"] = "open"
+            if not isinstance(member.get("history"), list):
+                member["history"] = []
+            member["history"].append(
+                {"review": "feedback", "event": "open", "group_head": fp,
+                 "released": True})
+            released.append(member_fp)
     members = [] if own else findings_mod.current_group_members(record)
     for member_fp in members:
         member = store.get(member_fp)
@@ -234,6 +254,8 @@ def apply_verdict(root, fp, verb, reason="", source=None,
         if covered:
             result["group_members"] = covered
             result["group_members_where"] = covered_where
+        if released:
+            result["released"] = released
         return result
     if same_kind:
         entry = earlier[-1]
@@ -246,6 +268,8 @@ def apply_verdict(root, fp, verb, reason="", source=None,
         if covered:
             result["group_members"] = covered
             result["group_members_where"] = covered_where
+        if released:
+            result["released"] = released
         return result
     lesson_ids = sorted(set(record.get("lessons") or []))
     item = {
@@ -299,6 +323,8 @@ def apply_verdict(root, fp, verb, reason="", source=None,
         append_feedback(root, item, memory_dir)
     if covered:
         item = dict(item, group_members_where=covered_where)
+    if released:
+        item = dict(item, released=released)
     return item
 
 

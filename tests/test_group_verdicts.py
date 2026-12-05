@@ -140,6 +140,23 @@ class GroupVerdictTest(unittest.TestCase):
         self.assertNotIn("group_members_where", stored)
 
 
+    def test_own_verdict_on_the_head_releases_the_members_it_covered(self):
+        # #145 review: head accept (covers m1, m2), then head decline
+        # --own. The members were left accepted through the head, and a
+        # plain accept on m1 then recorded nothing.
+        feedback_mod.apply_verdict(self.root, "m2", "decline")
+        feedback_mod.apply_verdict(self.root, "head", "accept")
+        item = feedback_mod.apply_verdict(self.root, "head", "decline",
+                                          own=True)
+        self.assertEqual(item["released"], ["m1"])
+        store = findings_mod.load_store(self.store_path)
+        self.assertEqual(store["head"]["status"], "declined")
+        self.assertEqual(store["m1"]["status"], "open")
+        self.assertEqual(store["m2"]["status"], "declined")
+        again = feedback_mod.apply_verdict(self.root, "m1", "accept")
+        self.assertNotIn("already", again)
+
+
 class GroupVerdictCliTest(GroupVerdictTest):
     """#135: the CLI lists what a verdict covered and offers --own."""
 
@@ -179,6 +196,19 @@ class GroupVerdictCliTest(GroupVerdictTest):
         code, out, err = self._cli(["feedback", "m1", "accept", "--own"])
         self.assertEqual(code, 0, err)
         self.assertIn("recorded accept for m1", out)
+
+    def test_head_own_names_the_released_members(self):
+        self._cli(["feedback", "head", "accept"])
+        code, out, err = self._cli(["feedback", "head", "decline", "--own"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("2 findings its group verdict covered are open again "
+                      "and need a verdict: m1, m2", out)
+
+    def test_own_with_miss_is_refused(self):
+        code, _out, err = self._cli(["feedback", "--miss", "--file", "a.py",
+                                     "--title", "x", "--own"])
+        self.assertEqual(code, 2)
+        self.assertIn("--own is for a verdict on a finding", err)
 
 
 class RepeatVerdictTest(GroupVerdictTest):

@@ -592,6 +592,10 @@ def _main_feedback(args, memory_dir=None):
                 file=sys.stderr,
             )
             return 2
+        if getattr(args, "own", False):
+            print("radarhound: --own is for a verdict on a finding, not "
+                  "with --miss", file=sys.stderr)
+            return 2
         if not args.file or not args.title:
             print(
                 "radarhound: --miss needs --file and --title",
@@ -668,6 +672,7 @@ def _main_feedback(args, memory_dir=None):
         _print_covered(item, args.verb)
     else:
         print("recorded %s for %s" % (args.verb, args.fp))
+        _print_covered(item, args.verb)
     return 0
 
 
@@ -963,6 +968,14 @@ def _print_covered(item, verb):
     if where:
         print("  a different defect among them? give it its own verdict: "
               "rh feedback <fingerprint> accept|decline|fixed --own")
+    released = item.get("released") or []
+    if released:
+        print("  %d finding%s its group verdict covered %s open again and "
+              "need%s a verdict: %s" % (
+                  len(released), "" if len(released) == 1 else "s",
+                  "is" if len(released) == 1 else "are",
+                  "s" if len(released) == 1 else "",
+                  ", ".join(released)))
 
 
 def _main_slash(args):
