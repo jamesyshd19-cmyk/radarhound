@@ -642,6 +642,18 @@ def _check_engine_type(dotted, value):
         raise SystemExit(2)
 
 
+_WARNED = set()
+
+
+def _warn_once(text):
+    """Print a config warning once per process: the config is loaded
+    several times in one review (#49)."""
+    if text in _WARNED:
+        return
+    _WARNED.add(text)
+    print(text, file=sys.stderr)
+
+
 def _merge_engines(cfg, table):
     if not isinstance(table, dict):
         print(
@@ -666,44 +678,47 @@ def _merge_engines(cfg, table):
         for key, value in override.items():
             key_dotted = "%s.%s" % (dotted, key)
             if key not in _ENGINE_TYPES:
-                print(
+                _warn_once(
                     "radarhound: warning: unknown config key '%s' ignored"
-                    % key_dotted,
-                    file=sys.stderr,
-                )
+                    % key_dotted)
                 continue
             _check_engine_type(key_dotted, value)
             merged[key] = copy.deepcopy(value)
-            if name in SHIPPED_ENGINES and key in (
-                "cmd_tools", "cmd_notools", "env",
-            ):
-                print(
-                    "radarhound: warning: %s overrides the shipped "
-                    "default; run `rh canary %s` again after any change"
-                    % (key_dotted, name),
-                    file=sys.stderr,
-                )
+        # An override of a shipped command is warned about where it is
+        # used (warn_engine_overrides), not on every load (#49).
         cfg.engines[name] = merged
 
 
-def warn_engine_overrides(cfg):
+_WARNED_OVERRIDES = set()
+
+
+def warn_engine_overrides(cfg, names=None):
     """Warn on stderr for shipped engine command overrides in ``cfg``.
 
     Compares ``cfg.engines`` against :data:`SHIPPED_ENGINES` key by key;
     when a shipped engine overrides ``cmd_tools``, ``cmd_notools`` or
     ``env``, prints a stderr warning naming the engine and key.
     Used by ``rh review`` and ``rh canary`` so a stale project config
-    cannot silently keep an unsafe command.
+    cannot silently keep an unsafe command. ``names``, when given, limits
+    the warnings to the engines the run can use; each warning is printed
+    once per process (#49).
     """
     engines = getattr(cfg, "engines", None) or {}
+    wanted = None if names is None else {str(name) for name in names if name}
     for name, spec in engines.items():
         if name not in SHIPPED_ENGINES:
+            continue
+        if wanted is not None and name not in wanted:
             continue
         if not isinstance(spec, dict):
             continue
         shipped = SHIPPED_ENGINES.get(name) or {}
         for key in ("cmd_tools", "cmd_notools", "env"):
             if key in spec and spec.get(key) != shipped.get(key):
+                seen = (name, key, repr(spec.get(key)))
+                if seen in _WARNED_OVERRIDES:
+                    continue
+                _WARNED_OVERRIDES.add(seen)
                 print(
                     "radarhound: warning: engines.%s.%s overrides the "
                     "shipped default; run `rh canary %s` again after any "
@@ -738,10 +753,8 @@ def load(root=None):
             _merge_engines(cfg, value)
             continue
         if key not in _KNOWN_TYPES:
-            print(
-                "radarhound: warning: unknown config key '%s' ignored" % key,
-                file=sys.stderr,
-            )
+            _warn_once(
+                "radarhound: warning: unknown config key '%s' ignored" % key)
             continue
         _check_type(key, value)
         setattr(cfg, key, value)
@@ -771,11 +784,9 @@ def load(root=None):
         )
         raise SystemExit(2)
     if cfg.hunt_mode not in CHOICES["hunt_mode"]:
-        print(
+        _warn_once(
             "radarhound: warning: unknown hunt_mode %r, using 'sweep'"
-            % (cfg.hunt_mode,),
-            file=sys.stderr,
-        )
+            % (cfg.hunt_mode,))
         cfg.hunt_mode = "sweep"
     if cfg.pre_existing not in CHOICES["pre_existing"]:
         print(

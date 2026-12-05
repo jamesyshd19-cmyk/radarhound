@@ -122,3 +122,52 @@ class ConfigEnginesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OverrideWarningOnceTest(unittest.TestCase):
+    """#49: each config warning once per process, and only for engines
+    the run can use."""
+
+    def setUp(self):
+        from radarhound import config as config_mod
+        self.config_mod = config_mod
+        config_mod._WARNED_OVERRIDES.clear()
+        config_mod._WARNED.clear()
+        self.addCleanup(config_mod._WARNED_OVERRIDES.clear)
+        self.addCleanup(config_mod._WARNED.clear)
+
+    def _cfg(self):
+        import copy
+        cfg = self.config_mod.default_config()
+        name = sorted(self.config_mod.SHIPPED_ENGINES)[0]
+        spec = copy.deepcopy(cfg.engines.get(name) or {})
+        spec["cmd_tools"] = ["custom", "{prompt}"]
+        cfg.engines[name] = spec
+        return cfg, name
+
+    def _warnings(self, *calls):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for call in calls:
+                call()
+        return err.getvalue()
+
+    def test_once_and_only_for_used_engines(self):
+        cfg, name = self._cfg()
+        warn = self.config_mod.warn_engine_overrides
+        text = self._warnings(lambda: warn(cfg, ["other"]))
+        self.assertEqual(text, "")
+        text = self._warnings(lambda: warn(cfg, [name]),
+                              lambda: warn(cfg, [name]),
+                              lambda: warn(cfg))
+        self.assertEqual(text.count("engines.%s.cmd_tools" % name), 1)
+
+    def test_load_time_warning_once(self):
+        warn_once = self.config_mod._warn_once
+        text = self._warnings(lambda: warn_once("radarhound: warning: x"),
+                              lambda: warn_once("radarhound: warning: x"),
+                              lambda: warn_once("radarhound: warning: y"))
+        self.assertEqual(text.splitlines(),
+                         ["radarhound: warning: x", "radarhound: warning: y"])

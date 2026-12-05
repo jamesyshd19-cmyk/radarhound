@@ -57,6 +57,12 @@ change behaviour.
   it". Its failed calls in `calls.jsonl` carry an `error`, as other
   engine calls do. Before, the header said only `Classifier: opencode
   failed` (#45).
+- Each config warning is printed once per run. A warning that a shipped
+  engine's `cmd_tools`, `cmd_notools` or `env` is overridden is given only
+  for an engine the review can call (a hunt, verify, ask, triage or
+  classifier engine). Before, the config was read several times per
+  review and each warning repeated, for engines the run never used too
+  (#49).
 
 ## [0.1.6] - 2026-12-04
 
