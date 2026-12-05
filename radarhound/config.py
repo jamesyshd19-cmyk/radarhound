@@ -732,30 +732,69 @@ def warn_engine_overrides(cfg, names=None):
                 )
 
 
-def _warn_missing_target_branch(root, branch):
-    """Check only existing local and remote-tracking refs, without fetching."""
+_CHECKED_TARGETS = set()
+
+#: Branch names listed at most in the missing-target warning.
+TARGET_LIST_MAX = 10
+
+
+def branch_list(root):
+    """Local and remote-tracking branch names, at most
+    :data:`TARGET_LIST_MAX` of them, joined for a message."""
     prefixes = ("refs/heads/", "refs/remotes/")
     try:
         refs = gitutil.run(
             ["for-each-ref", "--format=%(refname)", *prefixes], cwd=root,
         ).splitlines()
     except gitutil.GitError:
+        refs = []
+    available = sorted({
+        ref.removeprefix(prefix) for ref in refs for prefix in prefixes
+        if ref.startswith(prefix) and not ref.endswith("/HEAD")})
+    shown = ", ".join(available[:TARGET_LIST_MAX]) or "(none)"
+    if len(available) > TARGET_LIST_MAX:
+        shown += " and %d more" % (len(available) - TARGET_LIST_MAX)
+    return shown
+
+
+def _warn_missing_target_branch(root, branch):
+    """Warn once when ``target_branch`` names nothing a review can use.
+
+    The review runs ``git merge-base <target_branch> HEAD``, which takes
+    a branch, a tag or a commit id, and fetches ``<remote>/<branch>``
+    first; so the check is the same, with no fetch (#88). Outside a git
+    repository nothing is checked. Only when it fails are the branches
+    listed, at most :data:`TARGET_LIST_MAX` of them.
+    """
+    try:
+        key = (str(Path(root).resolve()), str(branch))
+    except (OSError, ValueError):
+        key = (str(root), str(branch))
+    if key in _CHECKED_TARGETS:
+        return
+    _CHECKED_TARGETS.add(key)
+    try:
+        gitutil.run(["rev-parse", "--git-dir"], cwd=root)
+    except gitutil.GitError:
         # Config files can also be loaded outside a Git working tree.
         return
-
-    available = set()
-    for ref in refs:
-        prefix = next((p for p in prefixes if ref.startswith(p)), None)
-        if prefix is None:
-            continue
-        name = ref.removeprefix(prefix)
-        if branch in (name, ref, ref.removeprefix("refs/")):
-            return
-        available.add(name)
+    try:
+        gitutil.run(["rev-parse", "--verify", "--quiet",
+                     "%s^{commit}" % branch], cwd=root)
+        return
+    except gitutil.GitError:
+        pass
+    try:
+        remotes = gitutil.run(["remote"], cwd=root).split()
+    except gitutil.GitError:
+        remotes = []
+    if "/" in branch and branch.split("/", 1)[0] in remotes:
+        # Not fetched yet; a review fetches <remote>/<branch> first.
+        return
+    shown = branch_list(root)
     _warn_once(
-        "radarhound: warning: target_branch %r is not a local or "
-        "remote-tracking branch; available branches: %s"
-        % (branch, ", ".join(sorted(available)) or "(none)")
+        "radarhound: warning: target_branch %r is not a branch, tag or "
+        "commit in this clone; branches: %s" % (branch, shown)
     )
 
 

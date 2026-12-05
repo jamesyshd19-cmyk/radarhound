@@ -12,9 +12,15 @@ change behaviour.
   stale copy earlier on PATH is easy to spot (#86).
 - `rh slash install --user` installs the `/rh-*` commands once in
   `~/.claude/commands` for every project (#87).
+- A `target_branch` that names no branch, tag or commit in the clone is
+  warned about once when the config loads, with the branches that exist
+  (#88; first contribution by @PandaHUN777).
 
 ### Fixed
 
+- A review whose `target_branch` or `--base` is not in the clone failed
+  with git's raw "merge-base ... exit 128". It now names the setting, lists
+  the branches and says how to fix it (#88).
 - User-level slash commands ran in the project they were installed from,
   whatever project they were typed in, and with the package tree that ran
   the install. They now run in the repository they are typed in, their

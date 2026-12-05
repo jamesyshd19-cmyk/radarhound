@@ -45,6 +45,9 @@ class ConfigTest(unittest.TestCase):
     def setUp(self):
         self.repo = _make_repo()
         self.addCleanup(shutil.rmtree, str(self.repo), True)
+        for cache in (config._WARNED, config._CHECKED_TARGETS):
+            cache.clear()
+            self.addCleanup(cache.clear)
 
     def test_defaults_without_file(self):
         cfg = config.load(self.repo)
@@ -73,27 +76,41 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg.target_branch, "main")
         self.assertEqual(cfg.chunk_diff_lines, 1200)
 
-    def test_missing_target_branch_warns_once_and_lists_available_branches(self):
+    def test_missing_target_branch_warns_once_and_lists_branches(self):
         _git(self.repo, "branch", "release/current")
         _git(self.repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
-        _git(self.repo, "tag", "retired-base")
         _write_config(self.repo, 'target_branch = "retired-base"\n')
 
         err = io.StringIO()
         with redirect_stderr(err):
             cfg = config.load(self.repo)
+            config.load(self.repo)
             config.describe(self.repo)
 
         self.assertEqual(cfg.target_branch, "retired-base")
         warning = err.getvalue()
         self.assertEqual(warning.count("warning:"), 1)
-        for expected in ("target_branch", "retired-base", "main",
+        for expected in ("target_branch 'retired-base'", "main",
                          "release/current", "origin/trunk"):
             self.assertIn(expected, warning)
 
-    def test_local_and_remote_target_branches_do_not_warn(self):
+    def test_the_branch_list_is_capped(self):
+        for n in range(15):
+            _git(self.repo, "branch", "b%02d" % n)
+        _write_config(self.repo, 'target_branch = "gone"\n')
+        err = io.StringIO()
+        with redirect_stderr(err):
+            config.load(self.repo)
+        self.assertIn("and %d more" % (16 - config.TARGET_LIST_MAX),
+                      err.getvalue())
+
+    def test_anything_merge_base_takes_does_not_warn(self):
         _git(self.repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
-        for branch in ("main", "origin/trunk", "refs/remotes/origin/trunk"):
+        _git(self.repo, "tag", "retired-base")
+        _git(self.repo, "remote", "add", "upstream", "https://example.invalid/x")
+        head = _git(self.repo, "rev-parse", "HEAD").strip()
+        for branch in ("main", "origin/trunk", "refs/remotes/origin/trunk",
+                       "retired-base", head, "upstream/not-fetched-yet"):
             with self.subTest(branch=branch):
                 _write_config(self.repo, 'target_branch = "%s"\n' % branch)
                 err = io.StringIO()

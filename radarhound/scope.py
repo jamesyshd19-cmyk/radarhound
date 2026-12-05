@@ -180,9 +180,27 @@ def resolve(repo, base=None, head=None, full=False, state=None, key=None):
     repo = Path(repo)
     head_ref = head if head is not None else "HEAD"
     head_sha = gitutil.run(["rev-parse", head_ref], cwd=repo).strip()
-    if base is None:
+    from_config = base is None
+    if from_config:
         base = config_mod.load(repo).target_branch
-    merge_base = gitutil.run(["merge-base", base, head_ref], cwd=repo).strip()
+    try:
+        merge_base = gitutil.run(
+            ["merge-base", base, head_ref], cwd=repo).strip()
+    except gitutil.GitError as exc:
+        try:
+            gitutil.run(["rev-parse", "--verify", "--quiet",
+                         "%s^{commit}" % base], cwd=repo)
+        except gitutil.GitError:
+            # #88: say which setting names nothing, not git's exit 128.
+            what = ("target_branch %r" % base if from_config
+                    else "--base %r" % base)
+            fix = ("set it with `rh config set target_branch <name>` or pass "
+                   "--base" if from_config else "pass a branch that exists")
+            raise gitutil.GitError(
+                "%s is not a branch, tag or commit in this clone; "
+                "branches: %s; %s" % (what, config_mod.branch_list(repo), fix),
+                stderr=exc.stderr, returncode=exc.returncode) from exc
+        raise
 
     stored = state or {}
     if key is None:

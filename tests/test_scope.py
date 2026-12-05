@@ -55,6 +55,32 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(result.range_from, expect_base)
         self.assertEqual([item.path for item in result.files], ["b.txt"])
 
+    def test_a_missing_target_branch_is_named_not_exit_128(self):
+        # #88: the review failed with git's raw "merge-base ... exit 128".
+        from radarhound import config, gitutil
+
+        _git(self.repo, "checkout", "-b", "feat")
+        _commit(self.repo, "b.txt", "b\n")
+        (self.repo / ".radarhound").mkdir()
+        (self.repo / ".radarhound" / "config.toml").write_text(
+            'target_branch = "develop"\n', encoding="utf-8")
+        config._WARNED.clear()
+        config._CHECKED_TARGETS.clear()
+        self.addCleanup(config._WARNED.clear)
+        self.addCleanup(config._CHECKED_TARGETS.clear)
+        import io
+        from contextlib import redirect_stderr
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(gitutil.GitError) as raised:
+                scope.resolve(self.repo, None, "feat", False, {})
+        text = str(raised.exception)
+        self.assertIn("target_branch 'develop' is not a branch, tag or "
+                      "commit in this clone; branches: feat, main", text)
+        self.assertIn("rh config set target_branch", text)
+        with self.assertRaises(gitutil.GitError) as raised:
+            scope.resolve(self.repo, "nope", "feat", False, {})
+        self.assertIn("--base 'nope' is not", str(raised.exception))
+
     def test_incremental_range_and_full_flag(self):
         _git(self.repo, "checkout", "-b", "feat")
         first = _commit(self.repo, "b.txt", "b\n")
