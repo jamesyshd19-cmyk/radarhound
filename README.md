@@ -158,7 +158,8 @@ questions, so run `rh setup` in a terminal.
 | `rh eval <key.json>` | Score reviews against an answer key |
 | `rh stats` | Report reviews, findings, time and money |
 | `rh config` | Show, get or set a config value |
-| `rh slash install --dir <dir>` | Install `/rh-*` slash commands for Claude Code |
+| `rh slash install --dir <dir>` | Install `/rh-*` slash commands for Claude Code in one project |
+| `rh slash install --user` | Install them once for every project: each runs in the repo it is typed in |
 | `rh --version` | Print the version and the folder it runs from |
 | `rh page` | Write a page showing every option and the recent runs |
 

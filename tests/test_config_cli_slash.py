@@ -284,6 +284,86 @@ class SlashTest(unittest.TestCase):
                     continue
                 self.assertTrue((self.cmds / name).is_file(), name)
 
+    def _user_dir_is_cmds(self):
+        """Point ``~/.claude/commands`` at this test's folder."""
+        old = slash_mod.user_commands_dir
+        slash_mod.user_commands_dir = lambda: self.cmds
+        self.addCleanup(setattr, slash_mod, "user_commands_dir", old)
+
+    def _all_text(self):
+        return "".join(p.read_text(encoding="utf-8")
+                       for p in sorted(self.cmds.glob("rh-*.md")))
+
+    def test_user_level_commands_run_in_the_repo_they_are_typed_in(self):
+        # #87: user-level commands were pinned to the install's project.
+        _write_config(self.shadow, 'report_mode = "scout"\nmax_minutes = 45\n')
+        self._user_dir_is_cmds()
+        with _chdir(self.shadow):
+            code, _out, _err = _run_cli(["slash", "install", "--user"])
+        self.assertEqual(code, 0)
+        text = self._all_text()
+        self.assertIn('cd "$(git rev-parse --show-toplevel)" && ', text)
+        self.assertNotIn(str(self.shadow), text)
+        # No one project's values in descriptions shared by every project.
+        mode_text = (self.cmds / "rh-mode.md").read_text(encoding="utf-8")
+        self.assertIn('description: "report mode (hound or scout)"', mode_text)
+        self.assertNotIn("now scout", text)
+        self.assertNotIn("45 minutes", text)
+        # No project records it, so no project's config change rewrites it.
+        self.assertFalse(
+            (self.shadow / ".radarhound" / "slash.json").exists())
+
+    def test_dir_and_user_are_exclusive(self):
+        with _chdir(self.shadow):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    cli_mod.main(["slash", "install", "--user",
+                                  "--dir", str(self.cmds)])
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_an_installed_release_runs_without_pythonpath(self):
+        installed = _workdir("rh-test-b30-site-")
+        self.addCleanup(shutil.rmtree, str(installed), True)
+        line = slash_mod._cmd('"/repo"', "/py/python", str(installed), "stats")
+        self.assertEqual(line, 'cd "/repo" && "/py/python" -m radarhound.cli stats')
+        (installed / "pyproject.toml").write_text("", encoding="utf-8")
+        line = slash_mod._cmd('"/repo"', "/py/python", str(installed), "stats")
+        self.assertIn('PYTHONPATH="%s"' % installed, line)
+
+    def test_a_source_checkout_install_warns(self):
+        source = _workdir("rh-test-b30-src-")
+        self.addCleanup(shutil.rmtree, str(source), True)
+        (source / "pyproject.toml").write_text("", encoding="utf-8")
+        _write_config(self.shadow, "")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            slash_mod.install(self.shadow, self.cmds, pkg_root=str(source))
+        self.assertIn("source checkout at %s" % source, err.getvalue())
+        self.assertIn("uv tool install radarhound", err.getvalue())
+
+    def test_refresh_uses_the_running_package_not_a_stored_path(self):
+        _write_config(self.shadow, "")
+        (self.shadow / ".radarhound" / "slash.json").write_text(json.dumps(
+            {"dir": str(self.cmds), "prefix": "rh",
+             "pkg_root": "/old/source/tree"}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            summary = slash_mod.refresh(self.shadow)
+        self.assertTrue(summary["refreshed"])
+        self.assertNotIn("/old/source/tree", self._all_text())
+
+    def test_refresh_leaves_user_level_commands_alone(self):
+        # A pre-#87 marker pointing at ~/.claude/commands must not pin
+        # the shared commands to this project again.
+        _write_config(self.shadow, "")
+        self._user_dir_is_cmds()
+        (self.shadow / ".radarhound" / "slash.json").write_text(json.dumps(
+            {"dir": str(self.cmds), "prefix": "rh"}), encoding="utf-8")
+        summary = slash_mod.refresh(self.shadow)
+        self.assertFalse(summary["refreshed"])
+        self.assertEqual(list(self.cmds.glob("rh-*.md")), [])
+
 
 class VersionTest(unittest.TestCase):
     def test_version_names_the_release_and_where_it_runs_from(self):

@@ -32,9 +32,41 @@ REFUSE = (
 )
 
 
+#: ``cd`` target of user-level commands: the repository the command is
+#: typed in, never the one the install ran in (#87).
+HERE = '"$(git rev-parse --show-toplevel)"'
+
+
+def is_source_tree(pkg_root):
+    """True when ``pkg_root`` is a source checkout, not an installed
+    package: it holds ``pyproject.toml`` and is not under site-packages."""
+    path = Path(pkg_root)
+    return ((path / "pyproject.toml").is_file()
+            and "site-packages" not in path.parts)
+
+
+def user_commands_dir():
+    return Path.home() / ".claude" / "commands"
+
+
+def is_user_dir(out_dir):
+    """True when ``out_dir`` is the user-level Claude Code commands folder."""
+    try:
+        return Path(out_dir).resolve() == user_commands_dir().resolve()
+    except OSError:
+        return False
+
+
 def _cmd(root_str, exe, pkg_root, *parts):
-    inner = " ".join([ '"%s" -m radarhound.cli' % exe] + list(parts))
-    return 'cd "%s" && PYTHONPATH="%s" %s' % (root_str, pkg_root, inner)
+    """One command line. ``root_str`` is a quoted ``cd`` target.
+
+    An installed package runs as ``"<python>" -m radarhound.cli`` with
+    the interpreter of the install that wrote the files; only a source
+    checkout needs PYTHONPATH (#87)."""
+    inner = " ".join(['"%s" -m radarhound.cli' % exe] + list(parts))
+    if is_source_tree(pkg_root):
+        inner = 'PYTHONPATH="%s" %s' % (pkg_root, inner)
+    return "cd %s && %s" % (root_str, inner)
 
 
 def _body(cmd_line, what):
@@ -49,7 +81,7 @@ def _body(cmd_line, what):
     ])
 
 
-def _review_body(cmd_line, max_minutes):
+def _review_body(cmd_line, limit):
     """Body of the review command: run in the background, then read the report.
 
     A review outlasts a foreground shell call, and its printed output is
@@ -65,9 +97,9 @@ def _review_body(cmd_line, max_minutes):
         "",
         "Run exactly this command with $ARGUMENTS as typed. " + REFUSE,
         "",
-        "A review can take up to %s minutes. Run the command in the "
+        "A review can take up to %s. Run the command in the "
         "background and wait for it to finish; never start it a second "
-        "time while one is running." % (max_minutes,),
+        "time while one is running." % (limit,),
         "",
         "With --dry-run nothing is written: report what it printed and stop.",
         "On a non-zero exit code, report what it printed and stop "
@@ -91,37 +123,51 @@ def _review_body(cmd_line, max_minutes):
     ])
 
 
-def _definitions(cfg, root_str, exe, pkg_root):
-    """Return the 9 command dicts (name, hint or None, description, body)."""
+def _definitions(cfg, root_str, exe, pkg_root, user=False):
+    """Return the 9 command dicts (name, hint or None, description, body).
+
+    ``user`` (user-level commands, shared by every project): descriptions
+    name the choices, not one project's current values (#87)."""
+
+    def now(project_text, user_text):
+        return user_text if user else project_text
+
     review_cmd = _cmd(root_str, exe, pkg_root, "review")
+    limit = now("%s minutes" % (cfg.max_minutes,),
+                "the project's max_minutes (rh config get max_minutes)")
     return [
         {
             "name": "review",
             "hint": "[--mr N] [--scope mr|latest] [--mode hound|scout] "
                     "[--base SHA --head BRANCH] [--again]",
-            "description": "radarhound review (mode %s, pre-existing %s)"
-                           % (cfg.report_mode, cfg.pre_existing),
-            "body": _review_body(review_cmd, cfg.max_minutes),
+            "description": now(
+                "radarhound review (mode %s, pre-existing %s)"
+                % (cfg.report_mode, cfg.pre_existing),
+                "radarhound review of this project"),
+            "body": _review_body(review_cmd, limit),
         },
         {
             "name": "mode",
             "hint": "hound | scout",
-            "description": "report mode (now %s)" % (cfg.report_mode,),
+            "description": now("report mode (now %s)" % (cfg.report_mode,),
+                               "report mode (hound or scout)"),
             "body": _body(_cmd(root_str, exe, pkg_root, "config", "set", "report_mode"),
                           "Set the radarhound report mode"),
         },
         {
             "name": "hunt",
             "hint": "sweep | questions",
-            "description": "hunt mode (now %s)" % (cfg.hunt_mode,),
+            "description": now("hunt mode (now %s)" % (cfg.hunt_mode,),
+                               "hunt mode (sweep or questions)"),
             "body": _body(_cmd(root_str, exe, pkg_root, "config", "set", "hunt_mode"),
                           "Set the radarhound hunt mode"),
         },
         {
             "name": "pre",
             "hint": "always | mr | never",
-            "description": "pre-existing defects (now %s)"
-                           % (cfg.pre_existing,),
+            "description": now("pre-existing defects (now %s)"
+                               % (cfg.pre_existing,),
+                               "pre-existing defects (always, mr or never)"),
             "body": _body(_cmd(root_str, exe, pkg_root, "config", "set",
                                "pre_existing"),
                           "Set how radarhound reports pre-existing defects"),
@@ -144,8 +190,10 @@ def _definitions(cfg, root_str, exe, pkg_root):
         {
             "name": "depth",
             "hint": "<lines>",
-            "description": "deep above N code lines; high-risk files "
-                           "always deep (now %s)" % (cfg.code_lines_deep,),
+            "description": now(
+                "deep above N code lines; high-risk files always deep "
+                "(now %s)" % (cfg.code_lines_deep,),
+                "deep above N code lines; high-risk files always deep"),
             "body": _body(_cmd(root_str, exe, pkg_root, "config", "set",
                                "code_lines_deep"),
                           "Set how many code lines trigger a deep review"),
@@ -153,8 +201,10 @@ def _definitions(cfg, root_str, exe, pkg_root):
         {
             "name": "status",
             "hint": None,
-            "description": "radarhound status (mode %s, pre-existing %s)"
-                           % (cfg.report_mode, cfg.pre_existing),
+            "description": now(
+                "radarhound status (mode %s, pre-existing %s)"
+                % (cfg.report_mode, cfg.pre_existing),
+                "radarhound status of this project"),
             "body": "\n".join([
                 MARKER,
                 "Show radarhound status, then report it in a few lines:",
@@ -223,21 +273,36 @@ def _is_generated(text):
     return False
 
 
-def install(root, out_dir, prefix="rh", pkg_root=None):
+def install(root, out_dir, prefix="rh", pkg_root=None, user=None):
     """Write the 9 command files; record the install; return a summary.
 
-    Returns ``{"written": [...], "skipped": [...]}`` with file names.
-    Files that already exist but were not generated by this writer are
-    left untouched, reported, and listed under ``"skipped"``.
+    Returns ``{"written": [...], "skipped": [...], "user": bool}`` with
+    file names. Files that already exist but were not generated by this
+    writer are left untouched, reported, and listed under ``"skipped"``.
+
+    ``user`` (default: ``out_dir`` is ``~/.claude/commands``) writes
+    commands shared by every project: they ``cd`` to the repository they
+    are typed in, and no project records the install (#87).
     """
     root = Path(root).resolve()
     out = Path(out_dir)
+    if user is None:
+        user = is_user_dir(out)
     out.mkdir(parents=True, exist_ok=True)
     cfg = config_mod.load(root)
     exe = sys.executable
     if pkg_root is None:
         pkg_root = str(Path(__file__).resolve().parent.parent)
-    defs = _definitions(cfg, str(root), exe, pkg_root)
+    if is_source_tree(pkg_root):
+        print(
+            "radarhound: warning: these commands run the source checkout "
+            "at %s, not an installed release; to run the release, install "
+            "it (uv tool install radarhound) and run rh slash install from "
+            "that install" % pkg_root,
+            file=sys.stderr,
+        )
+    where = HERE if user else '"%s"' % root
+    defs = _definitions(cfg, where, exe, pkg_root, user=user)
     written = []
     skipped = []
     for defn in defs:
@@ -259,14 +324,18 @@ def install(root, out_dir, prefix="rh", pkg_root=None):
         target.write_text(_render(defn), encoding="utf-8")
         written.append(filename)
         print("wrote %s" % target)
+    if user:
+        # Shared by every project: no project's config change refreshes
+        # them, and their descriptions carry no project's values.
+        return {"written": written, "skipped": skipped, "user": True}
     rh_dir = root / ".radarhound"
     rh_dir.mkdir(parents=True, exist_ok=True)
     (rh_dir / "slash.json").write_text(
-        json.dumps({"dir": str(out.resolve()), "prefix": prefix, "pkg_root": pkg_root}, indent=2)
+        json.dumps({"dir": str(out.resolve()), "prefix": prefix}, indent=2)
         + "\n",
         encoding="utf-8",
     )
-    return {"written": written, "skipped": skipped}
+    return {"written": written, "skipped": skipped, "user": False}
 
 
 def refresh(root):
@@ -280,10 +349,12 @@ def refresh(root):
     if not marker.exists():
         return {"written": [], "skipped": [], "refreshed": False}
     data = json.loads(marker.read_text(encoding="utf-8"))
-    stored_pkg_root = data.get("pkg_root")
-    if stored_pkg_root is None:
-        stored_pkg_root = str(Path(__file__).resolve().parent.parent)
-    summary = install(root, data["dir"], prefix=data.get("prefix", "rh"),
-                      pkg_root=stored_pkg_root)
+    if is_user_dir(data["dir"]):
+        # Written before #87: user-level commands are not refreshed from
+        # one project, which would pin them to it again.
+        return {"written": [], "skipped": [], "refreshed": False}
+    # The package that runs now, not a stored path: a refresh after
+    # switching to the installed release drops the source checkout.
+    summary = install(root, data["dir"], prefix=data.get("prefix", "rh"))
     summary["refreshed"] = True
     return summary

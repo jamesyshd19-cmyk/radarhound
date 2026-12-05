@@ -10,6 +10,19 @@ change behaviour.
 
 - `rh --version` prints the version and the folder it runs from, so a
   stale copy earlier on PATH is easy to spot (#86).
+- `rh slash install --user` installs the `/rh-*` commands once in
+  `~/.claude/commands` for every project (#87).
+
+### Fixed
+
+- User-level slash commands ran in the project they were installed from,
+  whatever project they were typed in, and with the package tree that ran
+  the install. They now run in the repository they are typed in, their
+  descriptions name the choices instead of one project's values, and no
+  project's `rh config set` rewrites them (#87).
+- Slash commands from an installed release run its Python without
+  PYTHONPATH; only a source checkout adds it, and installing from one
+  warns. A refresh uses the package that runs now, not a stored path (#87).
 
 ## [0.1.7] - 2026-12-05
 

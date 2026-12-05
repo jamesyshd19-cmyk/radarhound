@@ -237,8 +237,14 @@ def build_parser():
     slash_sub = slash.add_subparsers(dest="slash_cmd", required=True)
     slash_install = slash_sub.add_parser(
         "install", help="install slash command files")
-    slash_install.add_argument("--dir", default=None, required=True,
-                               help="directory for command files")
+    slash_place = slash_install.add_mutually_exclusive_group(required=True)
+    slash_place.add_argument("--dir", default=None,
+                             help="directory for command files (this "
+                                  "project's .claude/commands)")
+    slash_place.add_argument("--user", action="store_true",
+                             help="install in ~/.claude/commands for every "
+                                  "project: each command runs in the repo "
+                                  "it is typed in")
     slash_install.add_argument("--prefix", default="rh",
                                help="filename prefix (default rh)")
 
@@ -823,9 +829,13 @@ def _main_slash(args):
     root = _config_root()
     if getattr(args, "slash_cmd", None) == "install":
         try:
+            user = bool(getattr(args, "user", False))
+            out_dir = (slash_mod.user_commands_dir() if user
+                       else Path(args.dir))
             slash_mod.install(
-                root, Path(args.dir),
+                root, out_dir,
                 prefix=getattr(args, "prefix", "rh") or "rh",
+                user=True if user else None,
             )
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 2
