@@ -167,12 +167,31 @@ class DistillTest(unittest.TestCase):
                         "text": "Nothing here.", "items": [0]}),
             json.dumps({"op": "add", "kind": "check", "scope": None,
                         "text": "No list.", "items": [0]}),
+            json.dumps({"op": "add", "kind": "check", "scope": ["app/*", 3],
+                        "text": "Not text.", "items": [0]}),
+            json.dumps({"op": "add", "kind": "check",
+                        "scope": ["app/jobs.py", "app/jobs.py", "a/x.py",
+                                  "b/**"],
+                        "text": "Twice.", "items": [0]}),
+            json.dumps({"op": "add", "kind": "check",
+                        "scope": ["app/*", "app/*"],
+                        "text": "Twice, all match.", "items": [0]}),
             json.dumps({"done": True}),
         ])
         summary, err = self._run(items, [], answer)
-        self.assertEqual(summary["added"], 1)
-        new = lessons_mod.get_lesson(lessons_mod.load_lessons(self.repo), "L1")
+        self.assertEqual(summary["added"], 3)
+        self.assertEqual(lessons_mod.get_lesson(
+            lessons_mod.load_lessons(self.repo), "L3")["scope"], ["app/*"])
+        loaded = lessons_mod.load_lessons(self.repo)
+        new = lessons_mod.get_lesson(loaded, "L1")
         self.assertEqual(new["scope"], ["app/jobs.py"])
+        self.assertEqual(lessons_mod.get_lesson(loaded, "L2")["scope"],
+                         ["app/jobs.py"])
+        self.assertIn("its file pattern ['app/*', 3] is not a list of "
+                      "patterns", err)
+        self.assertIn("saved without the file patterns 'a/x.py', 'b/**': "
+                      "they match none of the files it was learned from "
+                      "(app/jobs.py); it covers 'app/jobs.py'", err)
         self.assertIn("a proposed lesson was saved without the file pattern "
                       "'app/locks.py': it matches none of the files it was "
                       "learned from (app/jobs.py); it covers 'app/jobs.py'",
