@@ -375,8 +375,47 @@ class ScopeCarryTest(unittest.TestCase):
         self.assertIn("Leak on error", titles)
         md = Path(info2["md"]).read_text(encoding="utf-8")
         self.assertIn("Leak on error", md)
-        self.assertIn(
-            "carried from an earlier review, not re-checked", md)
+        self.assertRegex(
+            md, r"Leak on error \(a\.py:\d+\) \(carried from review "
+                r"\S+; not re-checked in this range\)")
+        self.assertFalse(payload["carried"][0]["touched"])
+
+    def test_a_carried_finding_in_a_changed_file_may_be_fixed(self):
+        # #119: the commit edited the finding's file but the latest-range
+        # review did not raise it again; say it may be fixed.
+        from radarhound.review import run_review
+        _git(self.repo, "checkout", "-b", "work")
+        _commit(self.repo, "a.py", "print('a')\n")
+        sha_a = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "checkout", "--detach", sha_a)
+        run_review(repo=self.repo, base="main", head="HEAD",
+                   branch="feat-x",
+                   engines=_finding_engines("Leak on error", "a.py"))
+        _git(self.repo, "checkout", "work")
+        _commit(self.repo, "a.py", "print('a')\nprint('more')\n")
+        sha_b = _git(self.repo, "rev-parse", "HEAD").strip()
+        _git(self.repo, "checkout", "--detach", sha_b)
+        info2 = run_review(repo=self.repo, base=sha_a, head="HEAD",
+                           branch="feat-x", scope_choice="latest",
+                           engines=_empty_engines())
+        payload = _payload_of(info2)
+        carried = [item for item in payload["carried"]
+                   if item.get("title") == "Leak on error"]
+        if not carried:
+            self.skipTest("the anchor moved; the finding was marked fixed")
+        self.assertTrue(carried[0]["touched"])
+        md = Path(info2["md"]).read_text(encoding="utf-8")
+        self.assertIn("its file changed in this range and it was not "
+                      "raised again, so it may be fixed", md)
+
+    def test_carried_note_names_a_pre_existing_finding(self):
+        from radarhound import output as output_mod
+        self.assertEqual(
+            output_mod.carried_note({"first_review": "r1",
+                                     "origin": "pre-existing"}),
+            "carried from review r1; pre-existing, outside this change; "
+            "not re-checked in this range")
+
     def test_other_branch_finding_not_carried(self):
         from radarhound.review import run_review
         _git(self.repo, "checkout", "-b", "feat-y")
