@@ -993,6 +993,9 @@ def _run_router_b_classifier(root, scope, cfg, engines,
     try:
         result = engine.run(task, str(root), "none", None, effort)
     except Exception as exc:
+        from .engines import _scrub
+        _raised = _scrub(str(exc).strip().splitlines()[0] if str(exc).strip()
+                         else type(exc).__name__)[:160]
         try:
             calllog.record(
                 calls_file,
@@ -1006,12 +1009,14 @@ def _run_router_b_classifier(root, scope, cfg, engines,
                 answer_chars=0,
                 review_id="router",
                 pass_name="router",
+                error=_raised,
             )
         except Exception:
             pass
         reason = (
-            "review: router b classifier failed (%s); fail open; depth %s"
-            % (exc, base_decision.depth))
+            "review: router b classifier failed (%s; run `rh canary %s`); "
+            "fail open; depth %s" % (_raised, engine_name,
+                                     base_decision.depth))
         return Decision_review(base_decision, True, reason), True
     try:
         from .engines import failure_reason as _failure_reason
