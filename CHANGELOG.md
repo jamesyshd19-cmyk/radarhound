@@ -31,6 +31,10 @@ change behaviour.
   Call line says where. When Radarhound does override the verifier, the
   Call line says so: "introduced (the verifier said pre-existing;
   corrected: ...)" (#96).
+- A defect this change introduced could be grouped under an older one,
+  shown as pre-existing and covered by one verdict. Groups are now split by
+  origin, the grouping model sees each finding's origin, and two different
+  defects in one function are no longer one group (#94).
 
 ### Changed
 

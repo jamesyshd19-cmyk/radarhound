@@ -20,6 +20,28 @@ def load_group_prefix():
     return path.read_text(encoding="utf-8")
 
 
+def split_by_origin(groups, items):
+    """Split each group whose members differ in origin (#94).
+
+    A defect this change introduced or worsened and an older one never
+    share a group: one verdict would cover both, and the head's origin
+    would hide the other. Members with no origin stay with the change's
+    findings. The order inside each part is kept, so the model's choice
+    of the best-stated finding still leads where it can.
+    """
+    out = []
+    for grp in groups:
+        new, old = [], []
+        for i in grp:
+            try:
+                origin = items[i - 1].get("origin")
+            except Exception:
+                origin = None
+            (old if origin == "pre-existing" else new).append(i)
+        out.extend(part for part in (new, old) if part)
+    return out
+
+
 def build_group_task(findings):
     """Build the group task text for the shown findings."""
     lines = [load_group_prefix().rstrip(), "", "## Findings", ""]
@@ -48,8 +70,12 @@ def build_group_task(findings):
             flat = " ".join(str(body).split())
         except Exception:
             flat = ""
-        lines.append("[%d] %s | %s:%s | %s" % (
-            idx, severity, file_path, line_start, title))
+        try:
+            origin = finding.get("origin") or "origin unknown"
+        except Exception:
+            origin = "origin unknown"
+        lines.append("[%d] %s | %s:%s | %s | %s" % (
+            idx, severity, file_path, line_start, origin, title))
         lines.append("    %s" % flat[:600])
     lines.append("")
     return "\n".join(lines)
@@ -260,6 +286,8 @@ def group_findings(findings, engine, engine_name, cfg, snapshot, budget,
         record["failed"] = True
         return findings, info, [record]
 
+    groups = split_by_origin(
+        [[i for i in grp if 1 <= i <= total] for grp in groups], items)
     try:
         rank = findings_mod._SEVERITY_RANK
     except Exception:

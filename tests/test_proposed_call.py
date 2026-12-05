@@ -348,7 +348,9 @@ class GroupingB10Test(unittest.TestCase):
         self.assertTrue(info["ran"])
         return out
 
-    def test_mixed_group_head_stays_and_marks_preexisting_member(self):
+    def test_a_mixed_group_is_split_by_origin(self):
+        # #94: the model grouped an older Major with a defect this change
+        # introduced; the new one must not hide under the old headline.
         findings = [
             _code_finding("Head defect", "Major", "pre-existing",
                           file="src/a.py", line_start=1,
@@ -361,19 +363,21 @@ class GroupingB10Test(unittest.TestCase):
                           evidence=["src/a.py:3"]),
         ]
         self._group(findings, [[1, 2, 3]])
+        self.assertTrue(findings[1]["group_head"])
+        self.assertEqual(findings[1].get("also"), [])
         findings_mod.annotate_calls(findings)
         payload, output_mod, chunks, scope = _payload(findings, None)
         text = output_mod.render_markdown(payload, chunks, scope)
         major_section = text.split("## Major", 1)[1].split("## Minor", 1)[0]
-        self.assertIn("Head defect", major_section)
-        self.assertIn(
-            "Also: Minor src/a.py:3 Old defect (pre-existing)", text)
-        self.assertNotIn(
-            "Also: Minor src/a.py:2 New defect (pre-existing)", text)
+        self.assertNotIn("Head defect", major_section)
+        minor_section = text.split("## Minor", 1)[1].split(
+            "## Pre-existing (not from this change)", 1)[0]
+        self.assertIn("New defect", minor_section)
         pre_section = text.split(
             "## Pre-existing (not from this change)", 1)[1].split(
             "## Tests and docs", 1)[0]
-        self.assertIn("(none)", pre_section)
+        self.assertIn("Head defect", pre_section)
+        self.assertNotIn("New defect", pre_section)
 
     def test_all_preexisting_group_moves(self):
         findings = [

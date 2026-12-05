@@ -165,6 +165,46 @@ class GroupFindingsTest(unittest.TestCase):
         self.assertTrue((raw_dir / "group-1.txt").is_file())
 
 
+class SplitByOriginTest(unittest.TestCase):
+    """#94: an introduced defect never hides in an older one's group."""
+
+    def test_split_keeps_order_and_unknown_goes_with_the_change(self):
+        items = [{"origin": "pre-existing"}, {"origin": "introduced"},
+                 {"origin": None}, {"origin": "worsened"},
+                 {"origin": "pre-existing"}]
+        self.assertEqual(
+            group_mod.split_by_origin([[1, 2, 3], [4], [5, 1]], items),
+            [[2, 3], [1], [4], [5, 1]])
+
+    def test_group_findings_splits_a_mixed_group(self):
+        cfg = config_mod.default_config()
+        tmp = Path(tempfile.mkdtemp(prefix="rh-test-b9g-split-")).resolve()
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        findings = _four_findings()[:2]
+        findings[0]["origin"] = "pre-existing"   # the Major, outside the diff
+        findings[1]["origin"] = "introduced"     # the change's own defect
+        fake = FakeEngine(responses=json.dumps({"groups": [[1, 2]]}))
+        _out, info, _records = group_mod.group_findings(
+            findings, fake, "fake", cfg, str(tmp), _budget(),
+            str(tmp / "calls.jsonl"), "r1")
+        self.assertEqual(
+            [(item["group"], item["group_head"]) for item in findings],
+            [(2, True), (1, True)])
+        self.assertEqual(findings[0]["also"], [])
+        self.assertEqual(findings[1]["also"], [])
+        self.assertEqual(info["groups"], 2)
+
+    def test_the_model_sees_each_origin_and_the_rule(self):
+        findings = _four_findings()[:2]
+        findings[0]["origin"] = "pre-existing"
+        task = group_mod.build_group_task(findings)
+        self.assertIn("| src/a.py:10 | pre-existing | cap drops notice", task)
+        self.assertIn("| src/b.py:2 | origin unknown | other", task)
+        self.assertIn("even in the same function", task)
+        self.assertIn("A defect the change added and an older one stay "
+                      "apart", task)
+
+
 class GroupNoCallTest(unittest.TestCase):
     def _run(self, findings, **overrides):
         cfg = config_mod.default_config()
