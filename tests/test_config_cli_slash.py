@@ -360,9 +360,40 @@ class SlashTest(unittest.TestCase):
         self._user_dir_is_cmds()
         (self.shadow / ".radarhound" / "slash.json").write_text(json.dumps(
             {"dir": str(self.cmds), "prefix": "rh"}), encoding="utf-8")
-        summary = slash_mod.refresh(self.shadow)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            summary = slash_mod.refresh(self.shadow)
         self.assertFalse(summary["refreshed"])
         self.assertEqual(list(self.cmds.glob("rh-*.md")), [])
+        # The commands still run in this project: say how to fix them.
+        self.assertIn("rh slash install --user", err.getvalue())
+
+    def test_a_dir_that_is_the_user_folder_installs_user_level(self):
+        _write_config(self.shadow, 'report_mode = "scout"\n')
+        self._user_dir_is_cmds()
+        with _chdir(self.shadow):
+            code, _out, _err = _run_cli(
+                ["slash", "install", "--dir", str(self.cmds)])
+        self.assertEqual(code, 0)
+        self.assertIn("$(git rev-parse --show-toplevel)", self._all_text())
+        self.assertFalse(
+            (self.shadow / ".radarhound" / "slash.json").exists())
+
+    def test_refresh_does_not_repeat_the_source_checkout_warning(self):
+        source = _workdir("rh-test-b30-src-")
+        self.addCleanup(shutil.rmtree, str(source), True)
+        (source / "pyproject.toml").write_text("", encoding="utf-8")
+        _write_config(self.shadow, "")
+        (self.shadow / ".radarhound" / "slash.json").write_text(json.dumps(
+            {"dir": str(self.cmds), "prefix": "rh"}), encoding="utf-8")
+        old = slash_mod.is_source_tree
+        slash_mod.is_source_tree = lambda _root: True
+        self.addCleanup(setattr, slash_mod, "is_source_tree", old)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(slash_mod.refresh(self.shadow)["refreshed"])
+        self.assertNotIn("source checkout", err.getvalue())
 
 
 class VersionTest(unittest.TestCase):

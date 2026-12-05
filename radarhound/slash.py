@@ -273,7 +273,8 @@ def _is_generated(text):
     return False
 
 
-def install(root, out_dir, prefix="rh", pkg_root=None, user=None):
+def install(root, out_dir, prefix="rh", pkg_root=None, user=None,
+            warn=True):
     """Write the 9 command files; record the install; return a summary.
 
     Returns ``{"written": [...], "skipped": [...], "user": bool}`` with
@@ -283,6 +284,9 @@ def install(root, out_dir, prefix="rh", pkg_root=None, user=None):
     ``user`` (default: ``out_dir`` is ``~/.claude/commands``) writes
     commands shared by every project: they ``cd`` to the repository they
     are typed in, and no project records the install (#87).
+
+    ``warn`` prints the source-checkout warning; a refresh passes False,
+    since it runs on every ``rh config set``.
     """
     root = Path(root).resolve()
     out = Path(out_dir)
@@ -293,7 +297,7 @@ def install(root, out_dir, prefix="rh", pkg_root=None, user=None):
     exe = sys.executable
     if pkg_root is None:
         pkg_root = str(Path(__file__).resolve().parent.parent)
-    if is_source_tree(pkg_root):
+    if warn and is_source_tree(pkg_root):
         print(
             "radarhound: warning: these commands run the source checkout "
             "at %s, not an installed release; to run the release, install "
@@ -351,10 +355,19 @@ def refresh(root):
     data = json.loads(marker.read_text(encoding="utf-8"))
     if is_user_dir(data["dir"]):
         # Written before #87: user-level commands are not refreshed from
-        # one project, which would pin them to it again.
+        # one project, which would pin them to it again. They still run
+        # in this project, so say how to fix them.
+        print(
+            "radarhound: warning: the slash commands in %s were installed "
+            "for every project but run in %s; run rh slash install --user "
+            "to make them run in the repo they are typed in"
+            % (data["dir"], root),
+            file=sys.stderr,
+        )
         return {"written": [], "skipped": [], "refreshed": False}
     # The package that runs now, not a stored path: a refresh after
     # switching to the installed release drops the source checkout.
-    summary = install(root, data["dir"], prefix=data.get("prefix", "rh"))
+    summary = install(root, data["dir"], prefix=data.get("prefix", "rh"),
+                      warn=False)
     summary["refreshed"] = True
     return summary
