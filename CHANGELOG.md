@@ -4,7 +4,7 @@ What changed in each release. The newest release is first. Versions follow
 [semantic versioning](https://semver.org); before 1.0, a minor version may
 change behaviour.
 
-## [Unreleased]
+## [0.1.8] - 2026-12-05
 
 ### Added
 
@@ -356,6 +356,7 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.8]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.4...v0.1.5
