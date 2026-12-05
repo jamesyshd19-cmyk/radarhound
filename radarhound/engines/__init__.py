@@ -47,6 +47,18 @@ def _scrub(line):
     return text
 
 
+def raised_reason(exc):
+    """Why a call that raised (it never ran, or died in our code) failed:
+    "could not run: <first line>", scrubbed. Never "exit N": no process
+    exited."""
+    try:
+        text = str(exc).strip()
+        first = text.splitlines()[0] if text else type(exc).__name__
+        return "could not run: %s" % _scrub(first)[:200]
+    except Exception:
+        return "could not run"
+
+
 def failure_reason(result, rc=None, answer=None):
     """One short line on why an engine call failed, or None when it did
     not: "timed out", "exit 2: <last stderr line>" or "empty answer".

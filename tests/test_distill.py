@@ -237,6 +237,33 @@ class DistillTest(unittest.TestCase):
         self.assertEqual(record["error"],
                          "exit 1: Error: auth failed (api_key=***")
 
+    def test_a_raised_call_and_a_missing_done_line_are_named(self):
+        # #117 review: a call that raised is not "exit 1", and a clean
+        # exit with no done line still records why the batch failed.
+        class _Raising(FakeEngine):
+            def run(self, *args, **kwargs):
+                raise RuntimeError("engine 'x' executable not found")
+
+        for engine, want in (
+                (_Raising(responses={"*": ""}),
+                 "could not run: engine 'x' executable not found"),
+                (FakeEngine(responses={"*": '{"op":"skip","items":[0]}'}),
+                 "the answer had no done line")):
+            feedback_mod.save_feedback(
+                self.repo, [_item("accepted", "app/a.py", 0)])
+            lessons_mod.save_lessons(self.repo, [_base_lesson()])
+            out = io.StringIO()
+            from contextlib import redirect_stdout
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                summary = distill_mod.run_distillation(
+                    self.repo, default_config(), engine=engine)
+            self.assertEqual(summary["first_error"], want)
+            self.assertIn("run `rh canary", out.getvalue())
+            record = json.loads(
+                (self.repo / ".radarhound" / "calls.jsonl")
+                .read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(record["error"], want)
+
     def test_failed_call_leaves_batch_undistilled(self):
         items = [_item("accepted", "app/zero.py", 0),
                  _item("accepted", "app/one.py", 1)]

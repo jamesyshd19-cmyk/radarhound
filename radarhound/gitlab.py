@@ -679,13 +679,17 @@ def learn_from_gitlab(root, mr, cfg=None, client=None, memory_dir=None):
                 result = engine.run(
                     task, workdir, "none", None, None, MATCH_TASK_NAME)
             except Exception as exc:
-                from .engines import EngineResult
+                from .engines import EngineResult, raised_reason
 
                 result = EngineResult(
                     text="", seconds=0.0, rc=1,
                     stderr_tail=str(exc)[-2000:])
+                result.raised = raised_reason(exc)
             from . import calllog
-            from .engines import failure_reason as _failure_reason
+            from .engines import failure_reason as _fr
+
+            def _failure_reason(res):
+                return getattr(res, "raised", None) or _fr(res)
 
             calllog.record(
                 root / ".radarhound" / "calls.jsonl",
