@@ -120,10 +120,6 @@ class ConfigEnginesTest(unittest.TestCase):
         self.assertEqual(cfg.engines["custom"]["model"], "m")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OverrideWarningOnceTest(unittest.TestCase):
     """#49: each config warning once per process, and only for engines
     the run can use."""
@@ -165,9 +161,18 @@ class OverrideWarningOnceTest(unittest.TestCase):
         self.assertEqual(text.count("engines.%s.cmd_tools" % name), 1)
 
     def test_load_time_warning_once(self):
-        warn_once = self.config_mod._warn_once
-        text = self._warnings(lambda: warn_once("radarhound: warning: x"),
-                              lambda: warn_once("radarhound: warning: x"),
-                              lambda: warn_once("radarhound: warning: y"))
-        self.assertEqual(text.splitlines(),
-                         ["radarhound: warning: x", "radarhound: warning: y"])
+        import shutil
+        import tempfile
+        from pathlib import Path
+        repo = Path(tempfile.mkdtemp(prefix="rh-test-49-"))
+        self.addCleanup(shutil.rmtree, str(repo), True)
+        (repo / ".radarhound").mkdir()
+        (repo / ".radarhound" / "config.toml").write_text(
+            "no_such_key = 1" + chr(10), encoding="utf-8")
+        load = self.config_mod.load
+        text = self._warnings(lambda: load(repo), lambda: load(repo))
+        self.assertEqual(
+            text.count("unknown config key 'no_such_key' ignored"), 1)
+
+if __name__ == "__main__":
+    unittest.main()

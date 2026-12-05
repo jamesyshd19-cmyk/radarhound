@@ -58,9 +58,9 @@ change behaviour.
   engine calls do. Before, the header said only `Classifier: opencode
   failed` (#45).
 - Each config warning is printed once per run. A warning that a shipped
-  engine's `cmd_tools`, `cmd_notools` or `env` is overridden is given only
-  for an engine the review can call (a hunt, verify, ask, triage or
-  classifier engine). Before, the config was read several times per
+  engine's `cmd_tools`, `cmd_notools` or `env` is overridden is given when
+  that engine is built for a step (review, eval, distill, a fallback
+  included), not for engines the run never calls. Before, the config was read several times per
   review and each warning repeated, for engines the run never used too
   (#49).
 

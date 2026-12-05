@@ -139,6 +139,13 @@ def get_engine(name, cfg=None, timeout_s=None):
         engines = getattr(cfg, "engines", None) or {}
         if name in engines:
             spec = engines[name]
+            # Every engine a run calls is built here, so an overridden
+            # shipped command is warned about once, when it is used (#49).
+            try:
+                from .. import config as config_mod
+                config_mod.warn_engine_overrides(cfg, [name])
+            except Exception:
+                pass
     if spec is None:
         if name not in SHIPPED_ENGINES:
             raise ValueError("unknown engine: %r" % (name,))

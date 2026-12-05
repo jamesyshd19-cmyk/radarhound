@@ -698,10 +698,10 @@ def warn_engine_overrides(cfg, names=None):
     Compares ``cfg.engines`` against :data:`SHIPPED_ENGINES` key by key;
     when a shipped engine overrides ``cmd_tools``, ``cmd_notools`` or
     ``env``, prints a stderr warning naming the engine and key.
-    Used by ``rh review`` and ``rh canary`` so a stale project config
-    cannot silently keep an unsafe command. ``names``, when given, limits
-    the warnings to the engines the run can use; each warning is printed
-    once per process (#49).
+    ``engines.get_engine`` calls it for each engine it builds, and ``rh
+    canary`` for all, so a stale project config cannot silently keep an
+    unsafe command. ``names``, when given, limits the warnings to those
+    engines; each warning is printed once per process (#49).
     """
     engines = getattr(cfg, "engines", None) or {}
     wanted = None if names is None else {str(name) for name in names if name}

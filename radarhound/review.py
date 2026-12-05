@@ -443,31 +443,6 @@ def _check_canary(cfg, entries, name, role, engine=None):
                               engine=engine)
 
 
-def _run_engine_names(cfg, hunt=None):
-    """The engines a review can call: the hunt engines (``hunt``, else
-    the config's ``hunt_engines``) and the verify, ask, triage and
-    classifier engines."""
-    names = list(hunt if hunt is not None
-                 else (getattr(cfg, "hunt_engines", None) or []))
-    for key in ("verify_engine", "ask_engine", "triage_engine",
-                "classifier_engine"):
-        names.append(getattr(cfg, key, None))
-    return [name for name in names if name]
-
-
-def _warn_engine_overrides(cfg, names=None):
-    """Warn when the project config overrides the shipped commands of an
-    engine in ``names`` (every engine when None)."""
-    from . import config as config_mod
-
-    warn = getattr(config_mod, "warn_engine_overrides", None)
-    if callable(warn):
-        try:
-            warn(cfg, names)
-        except Exception:
-            pass
-
-
 def _warn_effort(cfg, entries, name):
     """Warn when the configured effort is outside the canary names."""
     from . import canary as canary_mod
@@ -2089,7 +2064,6 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
 
     verdict = "review" if decision.review else "skip"
     if dry_run:
-        _warn_engine_overrides(cfg, _run_engine_names(cfg))
         print(
             "decision: %s (depth %s)" % (verdict, decision.depth),
         )
@@ -2209,8 +2183,6 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         usable_hunt = []
     hunt_name = usable_hunt[0]
     verify_name = getattr(cfg, "verify_engine", "claude") or "claude"
-    # Only the engines this run can call (#49).
-    _warn_engine_overrides(cfg, _run_engine_names(cfg, usable_hunt))
     hunt_engine = _build_engine(cfg, hunt_name, engines)
     verify_engine = _build_engine(cfg, verify_name, engines)
     _check_canary(cfg, entries, hunt_name, "hunt", engine=hunt_engine)

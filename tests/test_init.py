@@ -112,16 +112,16 @@ class InitTest(unittest.TestCase):
         self.assertEqual(code, 0)
         # #49: muse is overridden but no step of this run uses it.
         self.assertNotIn("engines.muse.cmd_tools", err.getvalue())
-        import re
-        conf.write_text(re.sub(
-            r'(?m)^verify_engine = .*$', 'verify_engine = "muse"',
-            conf.read_text(encoding="utf-8")), encoding="utf-8")
+        # Building the engine, as a step that calls it does, warns once.
         from radarhound import config as config_mod
+        from radarhound import engines as engines_mod
         config_mod._WARNED_OVERRIDES.clear()
+        self.addCleanup(config_mod._WARNED_OVERRIDES.clear)
+        cfg = config_mod.load(self.repo)
         err = io.StringIO()
-        with redirect_stdout(io.StringIO()):
-            with redirect_stderr(err):
-                main(["review", "--dry-run"])
+        with redirect_stderr(err):
+            engines_mod.get_engine("muse", cfg)
+            engines_mod.get_engine("muse", cfg)
         self.assertEqual(
             err.getvalue().count("engines.muse.cmd_tools overrides"), 1)
 
