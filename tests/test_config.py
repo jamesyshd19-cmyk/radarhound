@@ -84,8 +84,12 @@ class ConfigTest(unittest.TestCase):
         err = io.StringIO()
         with redirect_stderr(err):
             cfg = config.load(self.repo)
-            config.load(self.repo)
             config.describe(self.repo)
+        # Loading does not warn: a --mr/--pr/--base review never uses it.
+        self.assertEqual(err.getvalue(), "")
+        with redirect_stderr(err):
+            config.check_target_branch(self.repo)
+            config.check_target_branch(self.repo)
 
         self.assertEqual(cfg.target_branch, "retired-base")
         warning = err.getvalue()
@@ -100,7 +104,7 @@ class ConfigTest(unittest.TestCase):
         _write_config(self.repo, 'target_branch = "gone"\n')
         err = io.StringIO()
         with redirect_stderr(err):
-            config.load(self.repo)
+            config.check_target_branch(self.repo)
         self.assertIn("and %d more" % (16 - config.TARGET_LIST_MAX),
                       err.getvalue())
 
@@ -115,7 +119,7 @@ class ConfigTest(unittest.TestCase):
                 _write_config(self.repo, 'target_branch = "%s"\n' % branch)
                 err = io.StringIO()
                 with redirect_stderr(err):
-                    self.assertEqual(config.load(self.repo).target_branch, branch)
+                    config.check_target_branch(self.repo)
                 self.assertEqual(err.getvalue(), "")
 
     def test_wrong_type_exits_2_naming_key(self):
