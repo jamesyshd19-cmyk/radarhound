@@ -527,6 +527,9 @@ class DuplicateTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertIn("already reviewed in", lines[0])
         self.assertIn("--again", lines[0])
+        # #134: when the saved review ran, and that no new one was run.
+        self.assertIn("in %s (ran 2026-11-29 13:52); no new review was run"
+                      % self.rid, lines[0])
         self.assertTrue(lines[1].endswith(".md"))
 
     def test_duplicate_with_old_state_updates_state(self):
