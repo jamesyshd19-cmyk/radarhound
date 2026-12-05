@@ -1,4 +1,4 @@
-"""#123: the header says how many findings sit under another heading."""
+"""#123: the header's counts add up to every finding in the JSON."""
 
 import unittest
 
@@ -14,31 +14,39 @@ def _f(title, **extra):
     return item
 
 
-class HeaderGroupedCountTest(unittest.TestCase):
-    def _proposed(self, findings):
-        _payload_obj, md = _payload(findings)
-        return next(line for line in md.splitlines()
-                    if line.startswith("Proposed:"))
+class HeaderCountTest(unittest.TestCase):
+    def _lines(self, findings):
+        payload, md = _payload(findings)
+        lines = md.splitlines()
+        proposed = next(line for line in lines if line.startswith("Proposed:"))
+        breakdown = next((line for line in lines
+                          if line.startswith("Findings:")), None)
+        return payload, proposed, breakdown
 
-    def test_no_groups_keeps_the_plain_counts(self):
-        line = self._proposed([_f("A"), _f("B")])
-        self.assertEqual(line, "Proposed: 2 fix now, 0 lean, 0 separate task")
+    def test_plain_code_findings_need_no_breakdown(self):
+        _payload_obj, proposed, breakdown = self._lines([_f("A"), _f("B")])
+        self.assertEqual(proposed,
+                         "Proposed: 2 fix now, 0 lean, 0 separate task")
+        self.assertIsNone(breakdown)
 
-    def test_grouped_findings_are_counted_in_words(self):
-        line = self._proposed([
+    def test_the_breakdown_adds_up_to_the_json(self):
+        # The field report's shape: grouped members, a pre-existing code
+        # head, and test findings outside the Proposed counts.
+        findings = [
             _f("A", group=1, group_head=True),
             _f("B", group=1, group_head=False),
-            _f("C", group=1, group_head=False),
-            _f("D")])
-        self.assertIn("Proposed: 2 fix now", line)
-        self.assertTrue(line.endswith(
-            "(counted per heading; 2 more findings are listed as \"Also:\" "
-            "under their group's heading)"), line)
-
-    def test_one_grouped_finding(self):
-        line = self._proposed([_f("A", group=1, group_head=True),
-                               _f("B", group=1, group_head=False)])
-        self.assertIn("1 more finding is listed", line)
+            _f("C", group=2, group_head=True, origin="pre-existing",
+               call="separate task"),
+            _f("T", group=3, group_head=True, file="tests/test_a.py",
+               category="tests tell the truth", kind="test"),
+            _f("D")]
+        payload, proposed, breakdown = self._lines(findings)
+        self.assertEqual(
+            breakdown,
+            "Findings: 5 in all: 3 code (1 of them pre-existing), "
+            "1 tests and docs, 1 grouped with another finding")
+        self.assertEqual(len(payload["findings"]), 5)
+        self.assertNotIn("Also:", proposed)
 
 
 if __name__ == "__main__":

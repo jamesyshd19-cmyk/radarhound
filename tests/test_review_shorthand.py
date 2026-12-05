@@ -23,6 +23,36 @@ class ShorthandTest(unittest.TestCase):
         self.assertEqual(cli._shorthand_refs(["review", "!x"]),
                          ["review", "!x"])
 
+    def test_abbreviations_dash_dash_zero_and_top_level_options(self):
+        # #115 review: argparse takes --tit for --title.
+        self.assertEqual(cli._shorthand_refs(["review", "--tit", "#5"]),
+                         ["review", "--tit", "#5"])
+        self.assertEqual(cli._shorthand_refs(["review", "--", "#5"]),
+                         ["review", "--", "#5"])
+        self.assertEqual(cli._shorthand_refs(["review", "!0", "#0"]),
+                         ["review", "!0", "#0"])
+        self.assertEqual(
+            cli._shorthand_refs(["--memory-dir", "m", "review", "!12"]),
+            ["--memory-dir", "m", "review", "--mr", "12"])
+
+    def test_main_reads_the_shorthand(self):
+        import unittest.mock as mock
+        from radarhound import review as review_mod
+
+        seen = {}
+
+        def fake_run_review(**kwargs):
+            seen.update(kwargs)
+            return {"id": "x", "md": "x.md", "status": "reviewed"}
+
+        with mock.patch.object(review_mod, "run_review",
+                               side_effect=fake_run_review),                 mock.patch.object(cli, "_repo_root", return_value="."):
+            try:
+                cli.main(["review", "!439"])
+            except SystemExit:
+                pass
+        self.assertEqual(str(seen.get("mr")), "439")
+
     def test_the_parser_takes_the_rewritten_form(self):
         args = cli.build_parser().parse_args(
             cli._shorthand_refs(["review", "!439", "--scope", "latest"]))
