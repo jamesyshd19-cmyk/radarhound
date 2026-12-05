@@ -380,6 +380,20 @@ class SlashTest(unittest.TestCase):
             self.assertFalse(slash_mod.refresh(self.shadow)["refreshed"])
         self.assertEqual(err.getvalue(), "")
 
+    def test_install_user_keeps_a_project_level_marker(self):
+        _write_config(self.shadow, "")
+        self._user_dir_is_cmds()
+        project_cmds = _workdir("rh-test-b30-proj-")
+        self.addCleanup(shutil.rmtree, str(project_cmds), True)
+        marker = self.shadow / ".radarhound" / "slash.json"
+        marker.write_text(json.dumps(
+            {"dir": str(project_cmds), "prefix": "rh"}), encoding="utf-8")
+        with _chdir(self.shadow):
+            code, _out, _err = _run_cli(["slash", "install", "--user"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["dir"],
+                         str(project_cmds))
+
     def test_a_dir_that_is_the_user_folder_installs_user_level(self):
         _write_config(self.shadow, 'report_mode = "scout"\n')
         self._user_dir_is_cmds()
