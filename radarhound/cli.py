@@ -18,12 +18,27 @@ def version_line():
     return "rh %s (%s)" % (__version__, Path(__file__).resolve().parent)
 
 
+class _VersionAction(argparse.Action):
+    """Print :func:`version_line` as is. argparse's own ``version``
+    action re-wraps the text to the terminal width, which splits the
+    folder, the part meant to be copied or compared."""
+
+    def __init__(self, option_strings, dest=argparse.SUPPRESS,
+                 default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings, dest=dest, default=default,
+                         nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(version_line())
+        parser.exit(0)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="rh", description="Radarhound code reviewer"
     )
     parser.add_argument(
-        "--version", action="version", version=version_line(),
+        "--version", action=_VersionAction,
         help="print the version and where it is installed, then exit")
     parser.add_argument(
         "--memory-dir", default=".radarhound/memory",
