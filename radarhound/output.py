@@ -784,13 +784,29 @@ def render_markdown(payload, chunks, scope):
     except Exception:
         _notes = 0
     if _notes:
-        lines.append("Proposed: %d fix now, %d lean, %d separate task, %d notes" % (
+        _proposed = "Proposed: %d fix now, %d lean, %d separate task, %d notes" % (
             _fix_now, _lean, _separate, _notes,
-        ))
+        )
     else:
-        lines.append("Proposed: %d fix now, %d lean, %d separate task" % (
+        _proposed = "Proposed: %d fix now, %d lean, %d separate task" % (
             _fix_now, _lean, _separate,
-        ))
+        )
+    try:
+        _grouped = sum(
+            1 for item in (payload.get("findings") or [])
+            if isinstance(item, dict) and "group" in item
+            and not item.get("group_head"))
+    except Exception:
+        _grouped = 0
+    if _grouped:
+        # #123: the counts are per heading; say where the rest are.
+        _proposed += (" (counted per heading; %d more %s listed as "
+                      "\"Also:\" under %s)" % (
+                          _grouped,
+                          "finding is" if _grouped == 1 else "findings are",
+                          "its group's heading" if _grouped == 1
+                          else "their group's heading"))
+    lines.append(_proposed)
     lines.append("Reason: %s" % payload["decision"]["reason"])
     if payload.get("status") == "incomplete":
         try:

@@ -18,6 +18,9 @@ change behaviour.
   review quietly ran ask and triage on a fallback. The message now gives
   one command for every engine the config uses that has not passed yet,
   for example `rh canary claude claude-opus` (#122).
+- The `Proposed:` line counted only findings with their own heading, so a
+  report with grouped findings showed fewer than its JSON held. It now
+  adds how many more are listed as "Also:" under a group's heading (#123).
 
 ## [0.1.8] - 2026-12-05
 
