@@ -35,8 +35,10 @@ It should always reconcile totals.
 class _StubEngine:
     """Classifier stub: answers per path, or fails every call (B16)."""
 
-    def __init__(self, name="stubc", answers=None, fail=False, fail_rc=False):
+    def __init__(self, name="stubc", answers=None, fail=False, fail_rc=False,
+                 stderr=""):
         self.name = name
+        self.stderr = stderr
         self.spec = {"model": "stub-model"}
         self.answers = dict(answers or {})
         self.fail = fail
@@ -50,7 +52,8 @@ class _StubEngine:
         if self.fail:
             raise RuntimeError("model down")
         if self.fail_rc:
-            return EngineResult(text="", seconds=0.1, rc=1)
+            return EngineResult(text="", seconds=0.1, rc=1,
+                                stderr_tail=self.stderr)
         out = []
         for raw_line in task.splitlines():
             line = raw_line.strip()
@@ -324,15 +327,27 @@ class ClassifierNoteTest(unittest.TestCase):
         note = self._decide(_StubEngine(name="stubc", fail_rc=True),
                             calls_file=calls)
         self.assertEqual(
-            note, "the doc classifier (stubc) failed (exit 1; the call is "
-            "in .radarhound/calls.jsonl); 3 docs were reviewed as "
-            "decisions without it")
+            note, "the doc classifier (stubc) failed (exit 1; run `rh canary "
+            "stubc` to check it; the call is in .radarhound/calls.jsonl); 3 "
+            "docs were reviewed as decisions without it")
         record = json.loads(calls.read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(record["error"], "exit 1")
 
+    def test_a_failed_exit_shows_the_engine_s_last_line_scrubbed(self):
+        # #95: "failed (exit 1)" alone gave no reason and no fix.
+        nl = chr(10)
+        note = self._decide(_StubEngine(
+            name="stubc", fail_rc=True,
+            stderr="starting" + nl + "Error: model not found "
+                   "(api_key=sk-abcdefgh12345)" + nl), docs=1)
+        self.assertIn("failed (exit 1: Error: model not found (api_key=***",
+                      note)
+        self.assertNotIn("sk-abcdefgh12345", note)
+        self.assertIn("run `rh canary stubc` to check it", note)
+
     def test_raised_call_is_an_error_and_its_text_stays_local(self):
         note = self._decide(_StubEngine(name="stubc", fail=True), docs=1)
-        self.assertIn("failed (error; the call is in", note)
+        self.assertIn("failed (error; run `rh canary stubc`", note)
         self.assertNotIn("model down", note)
         self.assertIn("1 doc was reviewed as decisions", note)
 

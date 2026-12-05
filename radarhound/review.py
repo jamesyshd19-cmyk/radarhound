@@ -1014,6 +1014,11 @@ def _run_router_b_classifier(root, scope, cfg, engines,
             % (exc, base_decision.depth))
         return Decision_review(base_decision, True, reason), True
     try:
+        from .engines import failure_reason as _failure_reason
+        _why = _failure_reason(result)
+    except Exception:
+        _why = None
+    try:
         calllog.record(
             calls_file,
             engine=engine_name,
@@ -1027,13 +1032,17 @@ def _run_router_b_classifier(root, scope, cfg, engines,
             review_id="router",
             pass_name="router",
             usage=getattr(result, "usage", None),
+            error=_why,
         )
     except Exception:
         pass
     if getattr(result, "rc", 0) != 0:
+        # Say why and what to run, not a bare rc (#95).
         reason = (
-            "review: router b classifier failed (rc %s); fail open; "
-            "depth %s" % (getattr(result, "rc", 0), base_decision.depth))
+            "review: router b classifier failed (%s; run `rh canary %s`); "
+            "fail open; depth %s" % (
+                _why or "rc %s" % getattr(result, "rc", 0), engine_name,
+                base_decision.depth))
         return Decision_review(base_decision, True, reason), True
     probs = router_mod.parse_classifier_answer(
         getattr(result, "text", "") or "", keys=domain_keys)

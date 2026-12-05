@@ -151,6 +151,32 @@ class RouterBTest(unittest.TestCase):
         self.assertTrue(decision.review)
         self.assertIn("fail open", decision.reason)
 
+    def test_a_failed_call_says_why_and_what_to_run(self):
+        # #95: the reason was a bare "rc 1" and calls.jsonl had no error.
+        from radarhound import review as review_mod
+        from radarhound.engines import EngineResult
+
+        class _Failing(FakeEngine):
+            def run(self, task, workdir, tools, model, effort,
+                    *args, **kwargs):
+                super().run(task, workdir, tools, model, effort,
+                            *args, **kwargs)
+                return EngineResult(text="", seconds=0.1, rc=1,
+                                    stderr_tail="Error: no such model")
+
+        decision, used = review_mod._run_router_b_classifier(
+            self.repo, _small_scope(self.repo), self._cfg(),
+            {"opencode": _Failing(responses={"*": "{}"})})
+        self.assertTrue(used)
+        self.assertTrue(decision.review)
+        self.assertIn("router b classifier failed (exit 1: Error: no such "
+                      "model; run `rh canary opencode`); fail open",
+                      decision.reason)
+        calls = (self.repo / ".radarhound" / "calls.jsonl").read_text(
+            encoding="utf-8").splitlines()
+        record = json.loads(calls[-1])
+        self.assertEqual(record["error"], "exit 1: Error: no such model")
+
     def test_no_classifier_call_when_mode_a_already_reviews(self):
         from radarhound import review as review_mod
 

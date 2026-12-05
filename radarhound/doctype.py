@@ -676,9 +676,14 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
                 )
             classifier_status = "failed"
             classifier_stopped = True
-            # Only the kind ("exit 1", "timed out") reaches the report;
-            # the engine's own words stay in calls.jsonl.
-            failure_kind = str(call_error or "error").split(":", 1)[0]
+            # A non-zero exit shows its kind and the engine's last stderr
+            # line, scrubbed of keys, tokens and the home folder by
+            # failure_reason, so the note says why (#95). A call that
+            # raised shows only "error": its text stays in calls.jsonl.
+            if got_answer:
+                failure_kind = str(call_error or "error")[:160]
+            else:
+                failure_kind = "error"
             continue
         parsed = _parse_answer(answer_text, batch)
         for parsed_path, _parsed_lines, _parsed_names, _parsed_excerpt in batch:
@@ -708,8 +713,9 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
     LAST_STATUS = (engine_name, classifier_status)
     if classifier_status == "failed":
         LAST_NOTE = _cost_note(
-            engine_name, "failed (%s; the call is in "
-            ".radarhound/calls.jsonl)" % failure_kind, verdicts)
+            engine_name, "failed (%s; run `rh canary %s` to check it; the "
+            "call is in .radarhound/calls.jsonl)" % (
+                failure_kind, engine_name), verdicts)
     return verdicts
 
 

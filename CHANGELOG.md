@@ -45,6 +45,11 @@ change behaviour.
   words what was not saved and why, e.g. "a proposed lesson was not saved:
   its file pattern [...] matches none of the files it was learned from
   (...)". The verdict itself is always recorded (#100).
+- A classifier that exited non-zero said only "failed (exit 1)". The doc
+  classifier's note now shows the engine's last error line (keys, tokens
+  and the home folder masked) and says to run `rh canary <engine>`; the
+  router b classifier says the same, and its calls.jsonl entry now records
+  the error (#95).
 
 ### Changed
 
