@@ -690,6 +690,7 @@ def _main_config(args):
             rows = config_mod.describe(root)
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 2
+        config_mod.check_target_branch(root)
         if getattr(args, "json", False):
             print(_json.dumps(rows, indent=2))
             return 0
@@ -745,6 +746,8 @@ def _main_config(args):
               % (key, config_mod._fmt_value(old_value),
                  config_mod._fmt_value(new_value)))
         _warn_engine_without_canary(root, key, new_value)
+        if key == "target_branch":
+            config_mod.check_target_branch(root, new_value)
         try:
             from . import slash as slash_mod
 

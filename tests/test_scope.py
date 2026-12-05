@@ -81,6 +81,16 @@ class ScopeTest(unittest.TestCase):
             scope.resolve(self.repo, "nope", "feat", False, {})
         self.assertIn("--base 'nope' is not", str(raised.exception))
 
+    def test_unrelated_histories_keep_git_s_own_error(self):
+        # The friendly message is only for a base that does not exist.
+        from radarhound import gitutil
+
+        _git(self.repo, "checkout", "--orphan", "orphan")
+        _commit(self.repo, "z.txt", "z\n")
+        with self.assertRaises(gitutil.GitError) as raised:
+            scope.resolve(self.repo, "main", "orphan", False, {})
+        self.assertNotIn("is not a branch", str(raised.exception))
+
     def test_incremental_range_and_full_flag(self):
         _git(self.repo, "checkout", "-b", "feat")
         first = _commit(self.repo, "b.txt", "b\n")

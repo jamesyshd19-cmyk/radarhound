@@ -12,9 +12,9 @@ change behaviour.
   stale copy earlier on PATH is easy to spot (#86).
 - `rh slash install --user` installs the `/rh-*` commands once in
   `~/.claude/commands` for every project (#87).
-- A `target_branch` that names no branch, tag or commit in the clone is
-  warned about once when the config loads, with the branches that exist
-  (#88; first contribution by @PandaHUN777).
+- `rh config show` and `rh config set target_branch` warn when
+  `target_branch` names no branch, tag or commit in the clone, and list
+  the branches that exist (#88; first contribution by @PandaHUN777).
 
 ### Fixed
 

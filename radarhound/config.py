@@ -757,6 +757,16 @@ def branch_list(root):
     return shown
 
 
+def check_target_branch(root, branch=None):
+    """Warn once when the configured ``target_branch`` names nothing in
+    this clone (#88). Called where the value is shown or set, not on
+    every load: a ``--mr``/``--pr``/``--base`` review does not use it,
+    and a review that does fails with the same text (scope.resolve)."""
+    if branch is None:
+        branch = load(root).target_branch
+    _warn_missing_target_branch(root, branch)
+
+
 def _warn_missing_target_branch(root, branch):
     """Warn once when ``target_branch`` names nothing a review can use.
 
@@ -868,8 +878,6 @@ def load(root=None):
             file=sys.stderr,
         )
         raise SystemExit(2)
-    if "target_branch" in data:
-        _warn_missing_target_branch(root, cfg.target_branch)
     return cfg
 
 
