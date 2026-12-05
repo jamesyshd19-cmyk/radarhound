@@ -327,6 +327,28 @@ class SlashTest(unittest.TestCase):
         self.assertEqual(Path(marker["dir"]).resolve(),
                          (self.shadow / ".claude" / "commands").resolve())
 
+    def test_no_flag_from_a_subfolder_uses_the_repo_top(self):
+        # #136 review: the folder is the repository's, not the cwd's.
+        import subprocess
+
+        subprocess.run(["git", "init", "-q", str(self.shadow)], check=True)
+        _write_config(self.shadow, 'report_mode = "hound"\n')
+        sub = self.shadow / "src" / "deep"
+        sub.mkdir(parents=True)
+        with _chdir(sub):
+            code, _out, err = _run_cli(["slash", "install"])
+        self.assertEqual(code, 0, err)
+        self.assertTrue(
+            (self.shadow / ".claude" / "commands" / "rh-review.md").is_file())
+        self.assertFalse((sub / ".claude").exists())
+
+    def test_an_empty_dir_is_refused(self):
+        with _chdir(self.shadow):
+            code, _out, err = _run_cli(["slash", "install", "--dir", ""])
+        self.assertEqual(code, 2)
+        self.assertIn("--dir needs a folder", err)
+        self.assertFalse((self.shadow / ".claude").exists())
+
     def test_dir_and_user_are_exclusive(self):
         with _chdir(self.shadow):
             with contextlib.redirect_stderr(io.StringIO()):
