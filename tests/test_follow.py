@@ -268,17 +268,57 @@ class FollowOnceTest(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(self._lock().exists())
 
-    def test_fetch_failure_skips_tick(self):
+    def test_a_first_fetch_failure_stops_with_exit_2(self):
+        # #118 review: a wrong --source or --branch looped (or exited 0
+        # under --once) without reviewing anything.
         calls = []
+        for once in (True, False):
+            buf = io.StringIO()
+            code = self.run_follow(
+                repo=self.follower, source="no-such-remote-xyz",
+                branch="feat", once=once, review_fn=_stub(calls), out=buf,
+                sleep_fn=lambda _s: self.fail("must not loop"))
+            self.assertEqual(code, 2)
+            self.assertIn("fetch failed for feat", buf.getvalue())
+            self.assertIn("check --source no-such-remote-xyz and --branch "
+                          "feat", buf.getvalue())
+        self.assertEqual(calls, [])
+        self.assertFalse(self._lock().exists())
+
+    def test_a_missing_target_branch_stops_before_the_loop(self):
+        (self.follower / ".radarhound").mkdir(exist_ok=True)
+        (self.follower / ".radarhound" / "config.toml").write_text(
+            'target_branch = "develop"' + chr(10), encoding="utf-8")
         buf = io.StringIO()
         code = self.run_follow(
-            repo=self.follower, source="no-such-remote-xyz",
-            branch="feat", once=True,
-            review_fn=_stub(calls), out=buf)
-        self.assertEqual(code, 0)
-        self.assertEqual(calls, [])
-        self.assertEqual(len(buf.getvalue().strip().splitlines()), 1)
-        self.assertFalse(self._lock().exists())
+            repo=self.follower, source=str(self.src), branch="feat",
+            once=True, review_fn=_stub([]), out=buf)
+        self.assertEqual(code, 2)
+        self.assertIn("target_branch 'develop' is not a branch",
+                      buf.getvalue())
+
+    def test_a_reinstall_stops_the_follower_with_a_hint(self):
+        buf = io.StringIO()
+        code = self.run_follow(
+            repo=self.follower, source=str(self.src), branch="feat",
+            once=False, out=buf,
+            review_fn=_stub([], exc=ImportError("cannot import name 'x'")),
+            sleep_fn=lambda _s: self.fail("must not loop"))
+        self.assertEqual(code, 2)
+        self.assertIn("Start the follower again.", buf.getvalue())
+
+    def test_the_lock_of_another_follower_is_left_on_exit(self):
+        import json
+        lock = self._lock()
+
+        def swap(**_kwargs):
+            lock.write_text(json.dumps({"pid": 99999999}), encoding="utf-8")
+            return {"status": "reviewed", "findings": []}
+
+        self.run_follow(repo=self.follower, source=str(self.src),
+                        branch="feat", once=True, review_fn=swap,
+                        out=io.StringIO())
+        self.assertTrue(lock.exists())
 
     def test_slash_branch_uses_underscored_lock(self):
         _git(self.src, "checkout", "-b", "feature/x")

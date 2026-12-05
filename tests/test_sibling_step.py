@@ -989,7 +989,7 @@ class Fix2K4B9b2Test(unittest.TestCase):
 
 class Fix2K5B9b2Test(unittest.TestCase):
     def _run_with_guard(self, guard_grep, cfg_extra=None,
-                        patch_build=False):
+                        patch_build=False, search_error=None):
         from unittest import mock
 
         from radarhound.passes import questions as qmod
@@ -1025,6 +1025,10 @@ class Fix2K5B9b2Test(unittest.TestCase):
             cm = mock.patch.object(
                 qmod, "build_sibling_task",
                 side_effect=RuntimeError("boom"))
+        elif search_error:
+            cm = mock.patch.object(
+                qmod, "find_sibling_sites",
+                return_value=(None, [], search_error))
         else:
             cm = contextlib.nullcontext()
         with cm:
@@ -1041,8 +1045,15 @@ class Fix2K5B9b2Test(unittest.TestCase):
         # #120: "sibling guard 1: no sites found" told a reader nothing.
         out = self._run_with_guard("no_such_call_xyz\\(")
         self.assertNotIn("sibling", out["stderr"])
+        self.assertNotIn("could not look for other places", out["stderr"])
         self.assertEqual([c for c in out["ask"].calls
                           if c["task_name"].startswith("sibling-")], [])
+
+    def test_a_failed_sibling_search_says_so_in_plain_words(self):
+        out = self._run_with_guard("navigate\\(", search_error="grep failed")
+        self.assertIn("could not look for other places that may need the "
+                      "check this change adds (guard 1: grep failed); the "
+                      "rest of the review is unaffected", out["stderr"])
 
     def test_sibling_build_task_raise_prints_line(self):
         out = self._run_with_guard("navigate\\(", patch_build=True)
