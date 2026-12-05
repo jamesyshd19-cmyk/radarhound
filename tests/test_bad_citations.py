@@ -60,8 +60,9 @@ class FlagTest(unittest.TestCase):
                          ["src/lib.py:769", "src/lib.py:2-40"])
         self.assertNotIn("unsure", finding)
         line = output_mod.bad_cites_line(finding)
-        self.assertTrue(line.endswith("2 entries were removed from "
-                                      "Evidence."), line)
+        self.assertTrue(line.endswith("Removed from Evidence: "
+                                      "`src/lib.py:769`, `src/lib.py:2-40`."),
+                        line)
 
     def test_a_location_past_the_end_makes_the_finding_unsure(self):
         finding = _finding(line_start=808, line_end=845,
@@ -74,8 +75,17 @@ class FlagTest(unittest.TestCase):
                          "its own location, src/app.py:808, is past the end "
                          "of the file (10 lines)")
         self.assertEqual(finding["evidence"], [])
-        self.assertIn("It was removed from Evidence.",
+        self.assertIn("Removed from Evidence: `src/app.py:808-845`.",
                       output_mod.bad_cites_line(finding))
+
+    def test_bare_name_evidence_means_the_findings_own_file(self):
+        finding = _finding(evidence=["app.py:30", "app.py:3", "lib.py:30"])
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["evidence"], ["app.py:3", "lib.py:30"])
+        self.assertEqual(finding["evidence_dropped"], ["app.py:30"])
+        # A second pass keeps what the first one removed.
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["evidence_dropped"], ["app.py:30"])
 
     def test_body_range_and_location(self):
         finding = _finding(

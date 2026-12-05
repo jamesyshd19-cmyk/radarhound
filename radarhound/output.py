@@ -87,9 +87,9 @@ def bad_cites_line(finding):
     dropped = finding.get("evidence_dropped")
     removed = ""
     if isinstance(dropped, list) and dropped:
-        removed = (" %s removed from Evidence." % (
-            "It was" if len(dropped) == 1 else "%d entries were"
-            % len(dropped)))
+        names = ", ".join("`%s`" % _one_line(item).replace("`", "")
+                          for item in dropped)
+        removed = (" Removed from Evidence: %s." % names)
     return ("Check the citation: %s %s past the end of the file, so the "
             "line it means is elsewhere.%s" % (
                 ", ".join(shown), "is" if len(bad) == 1 else "are",
