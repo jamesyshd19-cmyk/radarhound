@@ -333,9 +333,51 @@ def _shorthand_refs(argv):
     return out
 
 
+def _command_of(argv):
+    """The subcommand in ``argv``, skipping top-level options and their
+    values (``--memory-dir m review`` is ``review``)."""
+    top_values = _value_options(build_parser())
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if not token.startswith("-"):
+            return token
+        index += 2 if _takes_value(token, top_values) else 1
+    return ""
+
+
+#: Commands that run long enough for an upgrade to land under them.
+LONG_COMMANDS = ("review", "follow", "learn", "eval")
+
+
 def main(argv=None):
-    """Entry point (``rh`` console script). Returns an exit code."""
-    args = build_parser().parse_args(_shorthand_refs(argv))
+    """Entry point (``rh`` console script). Returns an exit code.
+
+    A long command loads all of radarhound first; if radarhound's own
+    files still go missing under it (an upgrade or reinstall while it
+    ran), it says to run it again instead of a traceback (#125)."""
+    from pathlib import Path as _Path
+
+    argv = _shorthand_refs(argv)
+    command = _command_of(argv)
+    try:
+        if command in LONG_COMMANDS:
+            from . import review as _review_mod
+            _review_mod._preload_modules()
+        return _main(argv)
+    except (ImportError, FileNotFoundError) as exc:
+        package = str(_Path(__file__).resolve().parent)
+        if isinstance(exc, FileNotFoundError) and not str(
+                getattr(exc, "filename", "") or "").startswith(package):
+            raise
+        print("radarhound: part of radarhound could not be loaded (%s); "
+              "it was probably upgraded or reinstalled while `rh %s` ran. "
+              "Run it again." % (exc, command or "..."), file=sys.stderr)
+        return 2
+
+
+def _main(argv):
+    args = build_parser().parse_args(argv)
     memory_dir = getattr(args, "memory_dir", None)
     if memory_dir == ".radarhound/memory":
         pass
@@ -381,13 +423,6 @@ def main(argv=None):
             )
         except gitutil.GitError as exc:
             print("radarhound: git error: %s" % exc, file=sys.stderr)
-            return 2
-        except ImportError as exc:
-            # #125: radarhound's own files went away under this run.
-            print("radarhound: part of radarhound could not be loaded "
-                  "(%s); it was probably upgraded or reinstalled while "
-                  "this review ran. Rerun the review." % exc,
-                  file=sys.stderr)
             return 2
         if isinstance(info, dict) and info.get("json"):
             from pathlib import Path as _Path
