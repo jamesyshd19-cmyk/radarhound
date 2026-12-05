@@ -242,9 +242,13 @@ def _norm_base(value):
         text = str(value).strip().strip("`'\"").strip().replace("\\", "/")
     except Exception:
         return None
-    for prefix in ("./", ".rh-base/"):
-        if text.startswith(prefix):
-            text = text[len(prefix):]
+    # Tools in the snapshot often answer with absolute paths:
+    # "/tmp/rh-snap-x/.rh-base/a.py:7" names "a.py:7".
+    marker = "/.rh-base/"
+    if marker in "/" + text:
+        text = ("/" + text).rsplit(marker, 1)[1]
+    while text.startswith("./"):
+        text = text[2:]
     return _norm_cause(text)
 
 

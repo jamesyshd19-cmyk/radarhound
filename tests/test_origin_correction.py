@@ -325,6 +325,32 @@ class BaseCauseTest(unittest.TestCase):
             self.assertEqual(finding["origin_was"], "pre-existing", name)
             self.assertNotIn("origin_base", finding, name)
 
+    def test_the_base_only_matters_where_it_would_be_relabelled(self):
+        # Self-review of #103: untouched lines get no "rewritten" note, and
+        # a finding in a file the change added is new whatever its base.
+        untouched = {"file": "a.py", "line_start": 1, "line_end": 1,
+                     "origin": "pre-existing", "base_cause": "a.py:1"}
+        in_new = {"file": "new.py", "line_start": 2, "line_end": 2,
+                  "origin": "pre-existing", "base_cause": "lib/old.py:3"}
+        findings_mod.correct_origins(
+            [untouched, in_new], _scope(), {"a.py": DIFF},
+            base_lines=self._lines({"a.py": 11, "lib/old.py": 10}))
+        self.assertEqual(untouched["origin"], "pre-existing")
+        self.assertNotIn("origin_base", untouched)
+        self.assertNotIn("rewritten", output_mod._call_line(untouched))
+        self.assertEqual(in_new["origin"], "introduced")
+
+    def test_a_range_must_end_inside_the_base_file(self):
+        inside = self._finding("a.py:9-11")
+        past = self._finding("a.py:10-400")
+        backwards = self._finding("a.py:9-3")
+        findings_mod.correct_origins(
+            [inside, past, backwards], _scope(), {"a.py": DIFF},
+            base_lines=self._lines({"a.py": 11}))
+        self.assertEqual(inside["origin"], "pre-existing")
+        self.assertEqual(past["origin"], "introduced")
+        self.assertEqual(backwards["origin"], "introduced")
+
     def test_without_a_line_counter_only_a_new_file_is_refused(self):
         old = self._finding("a.py:9")
         new = self._finding("new.py:1")
@@ -341,6 +367,11 @@ class BaseCauseTest(unittest.TestCase):
                 '"origin":"pre-existing","base":"somewhere old"}\n')
         verdicts = verify_mod.parse_verdicts(text, 2)
         self.assertEqual([v["base"] for v in verdicts], ["src/a.py:7", None])
+        # Snapshot tools answer with absolute paths.
+        for raw in ("/tmp/rh-snap-x/.rh-base/a.py:7",
+                    "C:\\snap\\.rh-base\\a.py:7", ".rh-base/./a.py:7",
+                    "./.rh-base/a.py:7"):
+            self.assertEqual(verify_mod._norm_base(raw), "a.py:7", raw)
         _kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[0])
         self.assertEqual(clean["base_cause"], "src/a.py:7")
         _kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[1])
@@ -364,9 +395,16 @@ class BaseCauseTest(unittest.TestCase):
         git("add", "a.py")
         git("commit", "-q", "-m", "base")
         sha = git("rev-parse", "HEAD").strip()
+        (repo / "docs.v1").mkdir()
+        (repo / "docs.v1" / "x.md").write_text("x\n", encoding="utf-8")
+        git("add", "docs.v1")
+        git("commit", "-q", "-m", "folder")
+        sha = git("rev-parse", "HEAD").strip()
         count = findings_mod.base_line_counter(repo, sha)
         self.assertEqual(count("a.py"), 3)
         self.assertIsNone(count("missing.py"))
+        # A folder lists its entries under "git show"; it has no lines.
+        self.assertIsNone(count("docs.v1"))
         self.assertIsNone(findings_mod.base_line_counter(repo, None)("a.py"))
 
 
