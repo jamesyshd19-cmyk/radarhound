@@ -95,7 +95,7 @@ class InitTest(unittest.TestCase):
             if line.strip().startswith("[engines."):
                 self.fail("uncommented engine table found: %r" % line)
 
-    def test_review_dry_run_warns_on_engine_override(self):
+    def test_override_warned_when_the_engine_is_built_not_on_dry_run(self):
         from contextlib import redirect_stderr
         self.assertEqual(main(["init"]), 0)
         conf = self.repo / ".radarhound" / "config.toml"

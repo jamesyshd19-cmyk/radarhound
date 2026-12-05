@@ -168,11 +168,13 @@ class OverrideWarningOnceTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(repo), True)
         (repo / ".radarhound").mkdir()
         (repo / ".radarhound" / "config.toml").write_text(
-            "no_such_key = 1" + chr(10), encoding="utf-8")
+            "no_such_key = 1" + chr(10) + "other_key = 2" + chr(10), encoding="utf-8")
         load = self.config_mod.load
         text = self._warnings(lambda: load(repo), lambda: load(repo))
         self.assertEqual(
             text.count("unknown config key 'no_such_key' ignored"), 1)
+        self.assertEqual(
+            text.count("unknown config key 'other_key' ignored"), 1)
 
 if __name__ == "__main__":
     unittest.main()
