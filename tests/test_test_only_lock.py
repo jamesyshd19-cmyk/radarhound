@@ -316,6 +316,59 @@ class LockBusyTest(unittest.TestCase):
         self.assertIsNotNone(info.get("id"))
         self.assertFalse(lock.exists())
 
+    def test_a_dead_holder_on_this_machine_is_replaced_at_once(self):
+        # #106: a killed run's lock blocked reviews until the age limit.
+        import unittest.mock as mock
+        from radarhound import review as review_mod
+        lock = _write_lock(self.repo, {
+            "pid": 424242, "host": review_mod._lock_host(),
+            "started": time.time() - 60, "argv": ["review"]})
+        err = io.StringIO()
+        with mock.patch.object(review_mod, "_pid_running",
+                               return_value=False):
+            with redirect_stderr(err):
+                info = review_mod.run_review(
+                    repo=str(self.repo), base="main", head="feat",
+                    no_fetch=True, engines=_empty_engines())
+        self.assertIn("replacing a stale review lock (pid 424242, started ",
+                      err.getvalue())
+        self.assertIn("; that process is no longer running)", err.getvalue())
+        self.assertIsNotNone(info.get("id"))
+        self.assertFalse(lock.exists())
+
+    def test_a_live_or_foreign_holder_still_blocks(self):
+        import unittest.mock as mock
+        from radarhound import review as review_mod
+        cases = [(review_mod._lock_host(), True),
+                 (review_mod._lock_host(), None),
+                 ("another-machine", False)]
+        for host, running in cases:
+            with self.subTest(host=host, running=running):
+                lock = _write_lock(self.repo, {
+                    "pid": 424242, "host": host,
+                    "started": time.time(), "argv": []})
+                with mock.patch.object(review_mod, "_pid_running",
+                                       return_value=running):
+                    with redirect_stderr(io.StringIO()):
+                        with self.assertRaises(SystemExit) as raised:
+                            review_mod.run_review(
+                                repo=str(self.repo), base="main",
+                                head="feat", no_fetch=True,
+                                engines=_empty_engines())
+                self.assertEqual(raised.exception.code, 3)
+                self.assertTrue(lock.exists())
+
+    def test_pid_running(self):
+        import subprocess
+        import sys
+        from radarhound import review as review_mod
+        self.assertTrue(review_mod._pid_running(os.getpid()))
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        self.assertFalse(review_mod._pid_running(proc.pid))
+        self.assertIsNone(review_mod._pid_running("x"))
+        self.assertIsNone(review_mod._pid_running(0))
+
     def test_unreadable_stale_lock_replaced(self):
         from radarhound.review import run_review
         cfg = config_mod.load(self.repo)

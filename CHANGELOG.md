@@ -18,6 +18,10 @@ change behaviour.
 
 ### Fixed
 
+- A review that was killed (for example by a low-memory reaper) left its
+  lock, and every later review refused until the lock aged out. The lock
+  now records the machine, and a lock whose process is no longer running
+  on this machine is replaced at once. A refusal still exits 3 (#106).
 - A review whose `target_branch` or `--base` is not in the clone failed
   with git's raw "merge-base ... exit 128". It now names the setting, lists
   the branches and says how to fix it (#88).

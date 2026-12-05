@@ -126,6 +126,71 @@ def _review_lock_holder(data):
     return "no arguments recorded"
 
 
+def _lock_host():
+    import socket
+    try:
+        return socket.gethostname() or ""
+    except OSError:
+        return ""
+
+
+def _pid_running(pid):
+    """True when ``pid`` is a running process on this machine, False when
+    it is not, None when that cannot be told (#106)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        # os.kill(pid, 0) would terminate the process on Windows.
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                err = ctypes.get_last_error()
+                if err == 87:   # ERROR_INVALID_PARAMETER: no such process
+                    return False
+                if err == 5:    # ERROR_ACCESS_DENIED: it exists
+                    return True
+                return None
+            try:
+                code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle,
+                                                   ctypes.byref(code)):
+                    return None
+                return code.value == 259    # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except (OSError, AttributeError, ValueError):
+            return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return None
+    return True
+
+
+def _lock_holder_dead(data):
+    """True when the lock was written on this machine by a process that
+    is no longer running. A lock with no host (older versions) or from
+    another machine is left to the age limit."""
+    if not isinstance(data, dict):
+        return False
+    host = data.get("host")
+    if not host or host != _lock_host():
+        return False
+    return _pid_running(data.get("pid")) is False
+
+
 def _read_review_lock_info(lock_path):
     """Return ``(data, readable)`` for a lock file.
 
@@ -2679,7 +2744,8 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
     (root / ".radarhound").mkdir(parents=True, exist_ok=True)
     lock_path = root / ".radarhound" / "review.lock"
     limit_s = _review_lock_limit_s(cfg)
-    payload = {"pid": os.getpid(), "started": time.time(),
+    payload = {"pid": os.getpid(), "host": _lock_host(),
+               "started": time.time(),
                "argv": list(sys.argv[1:]),
                "target": _review_lock_target(
                    base=base, head=head, pr=pr, mr=mr,
@@ -2716,7 +2782,10 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
     if not acquired:
         data, readable = _read_review_lock_info(lock_path)
         stale = False
-        if readable:
+        dead = readable and _lock_holder_dead(data)
+        if dead:
+            stale = True
+        elif readable:
             try:
                 _started = float((data or {}).get("started", 0) or 0)
             except (TypeError, ValueError):
@@ -2738,7 +2807,9 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
                 _pid = "?"
                 _hhmm = "?"
             print("radarhound: replacing a stale review lock "
-                  "(pid %s, started %s)" % (_pid, _hhmm),
+                  "(pid %s, started %s%s)"
+                  % (_pid, _hhmm,
+                     "; that process is no longer running" if dead else ""),
                   file=sys.stderr)
             try:
                 lock_path.unlink()
