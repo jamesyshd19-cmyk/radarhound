@@ -166,6 +166,16 @@ class DistillTest(unittest.TestCase):
                         "items": [0]}),
             json.dumps({"op": "strengthen", "id": "L9", "items": [0]}),
             json.dumps({"op": "strengthen", "id": "L1", "items": [7]}),
+            json.dumps({"op": "strengthen", "id": "L1", "items": [0, 9]}),
+            json.dumps({"op": "add", "kind": "check", "scope": [],
+                        "text": ["a"], "items": [0]}),
+            json.dumps({"op": "edit", "id": "L1", "text": None,
+                        "items": [0]}),
+            json.dumps({"op": "retire", "id": "L9", "why": "x",
+                        "items": [0]}),
+            json.dumps({"op": "retire", "id": "L1", "why": " ",
+                        "items": [0]}),
+            json.dumps({"op": "merge", "items": [0]}),
             json.dumps({"op": "skip", "items": [0]}),
             json.dumps({"done": True}),
         ])
@@ -184,8 +194,19 @@ class DistillTest(unittest.TestCase):
                       "learned from (app/sync/a.py)", err)
         self.assertIn("a proposed strengthen of lesson 'L9' was not saved: "
                       "there is no such lesson", err)
-        self.assertIn("a proposed lesson change was not saved: it names no "
-                      "finding from this batch (items [7])", err)
+        self.assertIn("a proposed lesson change was not saved: its items "
+                      "must be a list of finding numbers from 0 to 0 "
+                      "(items [7])", err)
+        self.assertIn("from 0 to 0 (items [0, 9])", err)
+        self.assertIn("a proposed lesson was not saved: its text is not "
+                      "text (list)", err)
+        self.assertIn("a proposed edit of lesson 'L1' was not saved: its "
+                      "text is not text (NoneType)", err)
+        self.assertIn("lesson 'L9' was not retired: there is no such "
+                      "lesson, or it is retired already", err)
+        self.assertIn("lesson 'L1' was not retired: no reason was given",
+                      err)
+        self.assertIn("an unknown lesson action 'merge' was ignored", err)
         self.assertEqual(len(lessons_mod.load_lessons(self.repo)), 1)
 
     def test_failed_call_leaves_batch_undistilled(self):

@@ -168,6 +168,15 @@ def _valid_indexes(items, count):
     return indexes
 
 
+def _text_problem(text):
+    """Why a proposed lesson text was refused, in plain words."""
+    if not isinstance(text, str):
+        return "is not text (%s)" % type(text).__name__
+    if not text:
+        return "is empty"
+    return "is longer than 300 characters (%d)" % len(text)
+
+
 def _scope_ok(scope, batch, indexes):
     """Every scope glob must match at least one file of its items."""
     from . import config as config_mod
@@ -261,8 +270,8 @@ def apply_ops(lessons, batch, ops):
         if indexes is None:
             print(
                 "radarhound: learning: a proposed lesson change was not "
-                "saved: it names no finding from this batch (items %r)"
-                % (op.get("items"),),
+                "saved: its items must be a list of finding numbers from "
+                "0 to %d (items %r)" % (count - 1, op.get("items")),
                 file=sys.stderr,
             )
             _drop("bad items")
@@ -283,7 +292,7 @@ def apply_ops(lessons, batch, ops):
             if not isinstance(text, str) or not 1 <= len(text) <= 300:
                 print(
                     "radarhound: learning: a proposed lesson was not saved: "
-                    "its text is empty or longer than 300 characters",
+                    "its text %s" % _text_problem(text),
                     file=sys.stderr,
                 )
                 _drop("bad text")
@@ -334,8 +343,8 @@ def apply_ops(lessons, batch, ops):
                 if not isinstance(text, str) or not 1 <= len(text) <= 300:
                     print(
                         "radarhound: learning: a proposed edit of lesson %r "
-                        "was not saved: its text is empty or longer than 300 "
-                        "characters" % (op.get("id"),),
+                        "was not saved: its text %s"
+                        % (op.get("id"), _text_problem(text)),
                         file=sys.stderr,
                     )
                     _drop("bad text")

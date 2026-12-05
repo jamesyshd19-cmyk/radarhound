@@ -345,6 +345,16 @@ class ClassifierNoteTest(unittest.TestCase):
         self.assertNotIn("sk-abcdefgh12345", note)
         self.assertIn("run `rh canary stubc` to check it", note)
 
+    def test_markdown_in_the_engine_s_line_is_kept_out(self):
+        # #95 review: a stray backtick paired with the `rh canary` span.
+        note = self._decide(_StubEngine(
+            name="stubc", fail_rc=True,
+            stderr="Error: bad `--model see [docs](http://x.example) "
+                   "<b> | #12" + chr(10)), docs=1)
+        self.assertIn("Error: bad '--model see (docs)(http://x.example) "
+                      "‹b› / #​12", note)
+        self.assertEqual(note.count("`"), 2)
+
     def test_raised_call_is_an_error_and_its_text_stays_local(self):
         note = self._decide(_StubEngine(name="stubc", fail=True), docs=1)
         self.assertIn("failed (error; run `rh canary stubc`", note)
