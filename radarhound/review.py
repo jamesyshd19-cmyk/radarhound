@@ -885,20 +885,32 @@ def _is_partial_payload(payload):
     return github_mod.is_partial(payload)
 
 
-def _post_pr_review(client, repo, number, payload, head_sha):
+def _post_pr_review(client, repo, number, payload, head_sha, quiet=True):
     """Post or update the PR comment. Returns (url, error); never raises.
 
     A review of only the latest push adds its own comment and never edits
-    the whole-PR one, whose findings may still apply; with nothing new to
-    say it posts nothing.
+    the whole-PR one, whose findings may still apply. With no new
+    findings it still posts a short "no new findings" comment, so the PR
+    shows the push was checked, unless ``quiet`` (``post_quiet_reviews``)
+    is off (#101).
     """
     from . import github as github_mod
 
     partial = github_mod.is_partial(payload)
     if partial and not github_mod.has_news(payload):
-        print("radarhound: nothing new in the latest commits; nothing was "
-              "posted on pull request #%d" % number, file=sys.stderr)
-        return None, None
+        if (payload.get("status") or "reviewed") != "reviewed":
+            # A docs-only or empty push: no code was reviewed to report on.
+            print("radarhound: nothing in the latest commits needed a "
+                  "review; nothing was posted on pull request #%d" % number,
+                  file=sys.stderr)
+            return None, None
+        if not quiet:
+            # The latest commits were reviewed; what is empty is the
+            # findings (#101).
+            print("radarhound: the latest commits have no new findings; "
+                  "nothing was posted on pull request #%d "
+                  "(post_quiet_reviews is off)" % number, file=sys.stderr)
+            return None, None
     try:
         url, updated = github_mod.post_review(
             client, repo, number,
@@ -1956,7 +1968,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
                       file=sys.stderr)
             elif post and pr_number is not None:
                 _dup_posted, _dup_post_error = _post_pr_review(
-                    client, pr_repo, pr_number, _dup_match, scope.head_sha)
+                    client, pr_repo, pr_number, _dup_match, scope.head_sha,
+                    quiet=bool(getattr(cfg, "post_quiet_reviews", True)))
             elif post:
                 print("radarhound: --post ignored: nothing new to post",
                       file=sys.stderr)
@@ -2147,7 +2160,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             # never comes. A skipped look at only the latest push posts
             # nothing (see _post_pr_review).
             _skip_posted, _skip_post_error = _post_pr_review(
-                client, pr_repo, pr_number, payload, scope.head_sha)
+                client, pr_repo, pr_number, payload, scope.head_sha,
+                quiet=bool(getattr(cfg, "post_quiet_reviews", True)))
         elif post:
             print("radarhound: --post ignored: nothing was reviewed",
                   file=sys.stderr)
@@ -2552,7 +2566,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
     post_error = None
     if post and pr_number is not None:
         posted_url, post_error = _post_pr_review(
-            client, pr_repo, pr_number, payload, scope.head_sha)
+            client, pr_repo, pr_number, payload, scope.head_sha,
+            quiet=bool(getattr(cfg, "post_quiet_reviews", True)))
     elif post:
         _print_post_dry_run(
             root, cfg, mr_number, diff_refs, payload, chunks, scope)

@@ -178,6 +178,7 @@ comment on every key. The ones you will touch first:
 | `max_calls_per_review`, `max_minutes` | Budgets for one review |
 | `backlog_files` | Markdown backlogs; a finding that matches a row is listed as tracked |
 | `github_repo` | GitHub `owner/name` for `--pr`; empty: read from the `origin` remote |
+| `post_quiet_reviews` | With `--post --scope latest`, comment "no new findings" when the new commits are clean (default on) |
 | `gitlab_project` | GitLab project path for `--mr` |
 | `review_bot_users` | Usernames of review bots on GitLab; `rh learn --from-gitlab` learns from their findings and your replies |
 | `rules_yaml_file` | A YAML file of per-path review instructions to load into every review |

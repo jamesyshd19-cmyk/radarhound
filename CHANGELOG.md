@@ -35,6 +35,11 @@ change behaviour.
   shown as pre-existing and covered by one verdict. Groups are now split by
   origin, the grouping model sees each finding's origin, and two different
   defects in one function are no longer one group (#94).
+- `rh review --pr N --post --scope latest` said "nothing new in the latest
+  commits" when there were new commits and simply no findings, and posted
+  nothing, so the PR showed no sign the push was checked. A clean push now
+  gets a short "No findings" comment of its own; `post_quiet_reviews =
+  false` turns that off, and the message says what happened (#101).
 
 ### Changed
 

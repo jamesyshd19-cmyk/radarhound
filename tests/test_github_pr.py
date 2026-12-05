@@ -10,6 +10,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from radarhound import config as config_mod
 from radarhound import github as github_mod
 from radarhound.engines.fake import FakeEngine
 
@@ -225,9 +226,10 @@ class PullRequestReviewTest(unittest.TestCase):
         self.assertIsNone(info["posted_url"])
         self.assertIsNone(info["post_error"])
 
-    def test_a_latest_push_without_findings_posts_nothing(self):
-        # A code push that is reviewed and clean: "No findings" for the
-        # new commits must not wipe the findings of the earlier ones.
+    def test_a_clean_latest_push_says_so_in_its_own_comment(self):
+        # #101: a code push that is reviewed and clean gets a short comment
+        # of its own, so the PR shows the push was checked; the findings
+        # of the earlier comment are never wiped.
         client = FakeGh(self._pr())
         self._review(client, post=True)
         first = client.comments[0]["body"]
@@ -236,8 +238,27 @@ class PullRequestReviewTest(unittest.TestCase):
         info, err = self._review(client, post=True, scope_choice="latest",
                                  finding=False)
         self.assertTrue(info["scope"].incremental)
+        self.assertEqual(len(client.comments), 2)
+        self.assertEqual(client.comments[0]["body"], first)
+        second = client.comments[1]["body"]
+        self.assertIn(github_mod.LATEST_MARKER, second)
+        self.assertIn("No findings in", second)
+        self.assertIn("posted the review comment", err)
+
+    def test_post_quiet_reviews_off_posts_nothing_and_says_why(self):
+        config_mod.set_value(self.repo, "post_quiet_reviews", False)
+        client = FakeGh(self._pr())
+        self._review(client, post=True)
+        first = client.comments[0]["body"]
+        self._push("more.py", "y = 2")
+        client.pr_data = self._pr()
+        _info, err = self._review(client, post=True, scope_choice="latest",
+                                  finding=False)
         self.assertEqual([c["body"] for c in client.comments], [first])
-        self.assertIn("nothing was posted on pull request #7", err)
+        self.assertIn("the latest commits have no new findings; nothing was "
+                      "posted on pull request #7 (post_quiet_reviews is off)",
+                      err)
+        self.assertNotIn("nothing new in the latest commits", err)
 
     def test_a_latest_push_with_findings_gets_its_own_comment(self):
         client = FakeGh(self._pr())
