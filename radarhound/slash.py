@@ -330,7 +330,17 @@ def install(root, out_dir, prefix="rh", pkg_root=None, user=None,
         print("wrote %s" % target)
     if user:
         # Shared by every project: no project's config change refreshes
-        # them, and their descriptions carry no project's values.
+        # them, and their descriptions carry no project's values. A
+        # pre-#87 marker in this project that names this folder goes, or
+        # refresh would keep warning after the fix it asks for.
+        marker = root / ".radarhound" / "slash.json"
+        try:
+            stale = is_user_dir(json.loads(
+                marker.read_text(encoding="utf-8")).get("dir", ""))
+        except (OSError, ValueError, AttributeError, TypeError):
+            stale = False
+        if stale:
+            marker.unlink()
         return {"written": written, "skipped": skipped, "user": True}
     rh_dir = root / ".radarhound"
     rh_dir.mkdir(parents=True, exist_ok=True)

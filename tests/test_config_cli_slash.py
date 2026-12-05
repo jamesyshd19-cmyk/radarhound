@@ -367,6 +367,18 @@ class SlashTest(unittest.TestCase):
         self.assertEqual(list(self.cmds.glob("rh-*.md")), [])
         # The commands still run in this project: say how to fix them.
         self.assertIn("rh slash install --user", err.getvalue())
+        self.assertIn(str(self.cmds), err.getvalue())
+        self.assertIn(str(self.shadow), err.getvalue())
+        # Doing what it says clears the marker, so the warning stops.
+        with _chdir(self.shadow):
+            code, _out, _err = _run_cli(["slash", "install", "--user"])
+        self.assertEqual(code, 0)
+        self.assertFalse(
+            (self.shadow / ".radarhound" / "slash.json").exists())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertFalse(slash_mod.refresh(self.shadow)["refreshed"])
+        self.assertEqual(err.getvalue(), "")
 
     def test_a_dir_that_is_the_user_folder_installs_user_level(self):
         _write_config(self.shadow, 'report_mode = "scout"\n')
