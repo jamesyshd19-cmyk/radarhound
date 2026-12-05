@@ -24,6 +24,12 @@ change behaviour.
   PYTHONPATH; only a source checkout adds it, and installing from one
   warns. A refresh uses the package that runs now, not a stored path (#87).
 
+### Changed
+
+- The workflows use the current major versions of GitHub's actions
+  (checkout, setup-python, setup-node, upload- and download-artifact),
+  which run on Node 24; GitHub had warned that Node 20 is deprecated.
+
 ## [0.1.7] - 2026-12-05
 
 ### Fixed
