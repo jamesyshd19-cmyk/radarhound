@@ -771,16 +771,43 @@ def _resolve_hunt_engines(cfg, entries):
     return usable, tried
 
 
+def _engines_without_canary(cfg, entries):
+    """The engines this config uses (hunt, verify, ask, triage,
+    classifier, distill) that have no passing canary, in that order
+    (#122): one `rh canary` command checks them all."""
+    from . import canary as canary_mod
+
+    names = list(getattr(cfg, "hunt_engines", None) or [])
+    for key in ("verify_engine", "ask_engine", "triage_engine",
+                "classifier_engine", "distill_engine"):
+        value = getattr(cfg, key, "") or ""
+        if value:
+            names.append(value)
+    missing = []
+    for name in names:
+        if name in missing or name == "fake":
+            continue
+        entry = (entries or {}).get(name)
+        spec = _spec_for(cfg, name)
+        tools_off = spec is not None and spec.get("tools", "readonly") == "none"
+        ok = bool(entry and entry.get("find")) if tools_off else             canary_mod.canary_passes(entry)
+        if not ok:
+            missing.append(name)
+    return missing
+
+
 def _pick_hunt_engine(cfg, entries, injected):
     """First hunt engine usable tools-on with a passing canary."""
     usable, tried = _resolve_hunt_engines(cfg, entries)
     if usable:
         return usable[0]
     if tried:
+        missing = _engines_without_canary(cfg, entries) or list(tried)
         _fail(
-            "no hunt engine with a passing canary (tried: %s); "
-            "run `rh canary <engine>` for one of them first"
-            % ", ".join(tried)
+            "no hunt engine with a passing canary (tried: %s); run "
+            "`rh canary %s` first: it checks every engine this config "
+            "uses that has not passed yet"
+            % (", ".join(tried), " ".join(missing))
         )
     _fail("no hunt engines configured; set hunt_engines")
 
