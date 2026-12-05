@@ -365,6 +365,14 @@ class GroupingB10Test(unittest.TestCase):
         self._group(findings, [[1, 2, 3]])
         self.assertTrue(findings[1]["group_head"])
         self.assertEqual(findings[1].get("also"), [])
+        # The old part keeps its two members: the Major heads, the Minor
+        # is its Also line.
+        self.assertTrue(findings[0]["group_head"])
+        self.assertFalse(findings[2]["group_head"])
+        self.assertEqual(findings[0]["group"], findings[2]["group"])
+        self.assertNotEqual(findings[0]["group"], findings[1]["group"])
+        self.assertEqual([m["title"] for m in findings[0]["also"]],
+                         ["Old defect"])
         findings_mod.annotate_calls(findings)
         payload, output_mod, chunks, scope = _payload(findings, None)
         text = output_mod.render_markdown(payload, chunks, scope)
@@ -378,6 +386,7 @@ class GroupingB10Test(unittest.TestCase):
             "## Tests and docs", 1)[0]
         self.assertIn("Head defect", pre_section)
         self.assertNotIn("New defect", pre_section)
+        self.assertIn("Old defect", text)
 
     def test_all_preexisting_group_moves(self):
         findings = [
