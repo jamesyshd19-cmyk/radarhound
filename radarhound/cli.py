@@ -271,9 +271,41 @@ def build_parser():
     return parser
 
 
+def _shorthand_refs(argv):
+    """``rh review !12`` means ``--mr 12`` and ``rh review PR#7`` or
+    ``#7`` means ``--pr 7`` (#115): the forms GitLab and GitHub print."""
+    import re
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] != "review":
+        return argv
+    takes_value = set()
+    try:
+        review = build_parser()._subparsers._group_actions[0].choices["review"]
+        for action in review._actions:
+            if action.option_strings and action.nargs != 0:
+                takes_value.update(action.option_strings)
+    except (AttributeError, IndexError, KeyError):
+        pass
+    out = [argv[0]]
+    for token in argv[1:]:
+        if out[-1] in takes_value:
+            out.append(token)
+            continue
+        mr = re.fullmatch(r"!(\d+)", token)
+        pr = re.fullmatch(r"(?:PR)?#(\d+)", token, re.IGNORECASE)
+        if mr:
+            out += ["--mr", mr.group(1)]
+        elif pr:
+            out += ["--pr", pr.group(1)]
+        else:
+            out.append(token)
+    return out
+
+
 def main(argv=None):
     """Entry point (``rh`` console script). Returns an exit code."""
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_shorthand_refs(argv))
     memory_dir = getattr(args, "memory_dir", None)
     if memory_dir == ".radarhound/memory":
         pass
