@@ -177,6 +177,27 @@ class RouterBTest(unittest.TestCase):
         record = json.loads(calls[-1])
         self.assertEqual(record["error"], "exit 1: Error: no such model")
 
+    def test_a_raised_call_says_why_and_what_to_run(self):
+        from radarhound import review as review_mod
+
+        class _Raising(FakeEngine):
+            def run(self, *args, **kwargs):
+                raise RuntimeError("engine 'opencode' executable not found: "
+                                   "C:/Users/someone/bin/oc")
+
+        decision, used = review_mod._run_router_b_classifier(
+            self.repo, _small_scope(self.repo), self._cfg(),
+            {"opencode": _Raising(responses={"*": "{}"})})
+        self.assertTrue(decision.review)
+        self.assertIn("router b classifier failed (engine 'opencode' "
+                      "executable not found: ~", decision.reason)
+        self.assertNotIn("someone", decision.reason)
+        self.assertIn("run `rh canary opencode`); fail open",
+                      decision.reason)
+        record = json.loads((self.repo / ".radarhound" / "calls.jsonl")
+                            .read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn("executable not found", record["error"])
+
     def test_no_classifier_call_when_mode_a_already_reviews(self):
         from radarhound import review as review_mod
 

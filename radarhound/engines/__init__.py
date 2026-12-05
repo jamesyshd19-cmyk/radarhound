@@ -27,7 +27,7 @@ class EngineResult:
 
 def _scrub(line):
     """Mask what must not leave the machine in a posted comment: keys and
-    tokens, the user's home folder, and @mentions."""
+    tokens, the user's home folder, and @mentions; and keep Markdown out."""
     import re
 
     text = str(line)
@@ -40,6 +40,10 @@ def _scrub(line):
     text = re.sub(r"(?i)(?:\b[A-Z]:)?[\\/](?:Users|home)[\\/][^\\/\s]+",
                   "~", text)
     text = re.sub(r"(^|\s)@(?=\w)", r"\1@​", text)
+    # The line lands in Markdown (report, PR comment) next to the note's
+    # own `rh canary` span: no code spans, links, tags, tables or #refs.
+    text = text.translate(str.maketrans("`[]<>|", "'()‹›/"))
+    text = re.sub(r"#(?=\d)", "#​", text)
     return text
 
 
