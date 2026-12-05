@@ -204,6 +204,23 @@ def _uncaused(finding, files, incremental=False):
             "is this one" % cause)
 
 
+def _base_line_exists(base, new_files, base_lines):
+    """Whether ``base`` ("path:N" or "path:N-M") names a line of a file
+    that existed before the change. Without ``base_lines`` only a file
+    the change added is refused."""
+    path, _sep, numbers = base.rpartition(":")
+    try:
+        first = int(numbers.split("-", 1)[0])
+    except ValueError:
+        return False
+    if first < 1 or _is_touched(path, {_norm_path(n) for n in new_files}):
+        return False
+    if base_lines is None:
+        return True
+    total = base_lines(path)
+    return total is not None and first <= total
+
+
 def _norm_path(name):
     return str(name or "").replace(chr(92), "/").strip()
 
@@ -224,7 +241,29 @@ def _is_touched(path, touched):
     return False
 
 
-def correct_origins(findings, scope, diff_text_by_file):
+def base_line_counter(repo, base_sha):
+    """``count(path)``: the number of lines of ``path`` at ``base_sha``,
+    or None when it is not a file there (or git fails). Cached."""
+    from . import gitutil
+
+    cache = {}
+
+    def count(path):
+        if not base_sha or not path:
+            return None
+        if path not in cache:
+            try:
+                text = gitutil.run(["show", "%s:%s" % (base_sha, path)],
+                                   cwd=repo)
+                cache[path] = len(text.splitlines())
+            except Exception:
+                cache[path] = None
+        return cache[path]
+
+    return count
+
+
+def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
     """A finding on code this change added is never pre-existing, and
     one whose cause the change does not touch is never introduced.
 
@@ -232,6 +271,9 @@ def correct_origins(findings, scope, diff_text_by_file):
     the finding's file is new in the change, or when every line it cites
     was added by the change. It overrides ``introduced`` and ``worsened``
     when the verifier's ``cause`` is "none" or a file outside the change.
+    A ``pre-existing`` whose verifier cites the same defect in the
+    pre-change code (``base_cause``) keeps its word (#96); ``base_lines``
+    (``path -> line count at the base``, or None) checks that line exists.
     Returns the number of findings corrected.
     """
     files = list(getattr(scope, "files", None) or [])
@@ -292,6 +334,15 @@ def correct_origins(findings, scope, diff_text_by_file):
         path = str(finding.get("file") or "")
         if path in moved:
             continue
+        # The verifier pointed at the same defect in the pre-change code:
+        # the change rewrote the lines but kept the defect, so new lines
+        # are no proof of a new defect (#96). A "base" line in a file the
+        # change added is no base.
+        base = _norm_path(finding.get("base_cause"))
+        if base and base != "none" and _base_line_exists(
+                base, new_files, base_lines):
+            finding["origin_base"] = base
+            continue
         cited = _cited(finding, path)
         added = added_by_file.get(path, {})
         # Code carried over from a file this change deleted is old code,
@@ -316,6 +367,7 @@ def correct_origins(findings, scope, diff_text_by_file):
                    for number in cited):
                 continue
             why = "every line it cites was added by this change"
+        finding["origin_was"] = "pre-existing"
         finding["origin"] = "introduced"
         finding["origin_corrected"] = why
         corrected += 1

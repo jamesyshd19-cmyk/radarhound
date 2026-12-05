@@ -2309,7 +2309,10 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             base_sha=scope.base_sha,
         )
         calls.extend(verify_calls)
-        findings_mod.correct_origins(kept, scope, diff_text_by_file)
+        findings_mod.correct_origins(
+            kept, scope, diff_text_by_file,
+            base_lines=findings_mod.base_line_counter(
+                root, getattr(scope, "base_sha", None)))
         try:
             findings_mod.flag_bad_citations(kept, snap)
         except Exception:
@@ -3070,7 +3073,10 @@ def run_eval_review(repo, base_sha, head_sha, cfg, engines=None,
             base_sha=base_sha,
         )
         calls.extend(verify_calls)
-        findings_mod.correct_origins(kept, scope, diff_text_by_file)
+        findings_mod.correct_origins(
+            kept, scope, diff_text_by_file,
+            base_lines=findings_mod.base_line_counter(
+                root, getattr(scope, "base_sha", None)))
         try:
             findings_mod.flag_bad_citations(kept, snap)
         except Exception:

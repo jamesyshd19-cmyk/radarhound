@@ -64,8 +64,9 @@ class CorrectOriginsTest(unittest.TestCase):
     def test_the_call_line_says_why(self):
         finding = self._finding("new.py", 1, 1)
         findings_mod.correct_origins([finding], _scope(), {})
-        self.assertIn("introduced (not pre-existing: the file is new in "
-                      "this change)", output_mod._call_line(finding))
+        self.assertIn("introduced (the verifier said pre-existing; "
+                      "corrected: the file is new in this change)",
+                      output_mod._call_line(finding))
 
 
 class RewrittenLineTest(unittest.TestCase):
@@ -246,8 +247,9 @@ class UncausedTest(unittest.TestCase):
         self.assertIn("runner/queue.py:40", elsewhere["origin_corrected"])
         for kept in (inside, prefixed, absolute, unanswered):
             self.assertEqual(kept["origin"], "introduced", kept.get("cause"))
-        self.assertIn("pre-existing (not worsened: its cause, "
-                      "runner/queue.py:40,", output_mod._call_line(elsewhere))
+        self.assertIn("pre-existing (the verifier said worsened; "
+                      "corrected: its cause, runner/queue.py:40,",
+                      output_mod._call_line(elsewhere))
         self.assertIn("introduced (cause a.py:2)",
                       output_mod._call_line(inside))
 
@@ -271,6 +273,101 @@ class UncausedTest(unittest.TestCase):
             [elsewhere, none], scope, {"a.py": DIFF}), 0)
         self.assertEqual(elsewhere["origin"], "introduced")
         self.assertEqual(none["origin"], "introduced")
+
+
+class BaseCauseTest(unittest.TestCase):
+    """#96: rewritten lines with the same defect stay pre-existing when
+    the verifier shows the defect in the pre-change code."""
+
+    def _finding(self, base):
+        # a.py:13 is an added line, so without a base it becomes introduced.
+        finding = {"file": "a.py", "line_start": 13, "line_end": 13,
+                   "origin": "pre-existing"}
+        if base is not None:
+            finding["base_cause"] = base
+        return finding
+
+    def _lines(self, counts):
+        return lambda path: counts.get(path)
+
+    def test_a_base_line_keeps_pre_existing_and_says_where(self):
+        finding = self._finding("a.py:9")
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], _scope(), {"a.py": DIFF},
+            base_lines=self._lines({"a.py": 11})), 0)
+        self.assertEqual(finding["origin"], "pre-existing")
+        self.assertEqual(finding["origin_base"], "a.py:9")
+        self.assertIn("pre-existing (lines rewritten; the defect was already "
+                      "at a.py:9)", output_mod._call_line(finding))
+
+    def test_a_base_in_another_old_file_counts(self):
+        finding = self._finding("lib/old.py:4-6")
+        findings_mod.correct_origins(
+            [finding], _scope(), {"a.py": DIFF},
+            base_lines=self._lines({"lib/old.py": 6}))
+        self.assertEqual(finding["origin"], "pre-existing")
+
+    def test_no_real_base_line_still_corrects(self):
+        cases = {
+            "none": self._finding("none"),
+            "missing": self._finding(None),
+            "new file": self._finding("new.py:1"),
+            "past the end": self._finding("a.py:40"),
+            "not in the base": self._finding("gone.py:2"),
+            "line zero": self._finding("a.py:0"),
+        }
+        count = findings_mod.correct_origins(
+            list(cases.values()), _scope(), {"a.py": DIFF},
+            base_lines=self._lines({"a.py": 11, "new.py": 3}))
+        self.assertEqual(count, len(cases))
+        for name, finding in cases.items():
+            self.assertEqual(finding["origin"], "introduced", name)
+            self.assertEqual(finding["origin_was"], "pre-existing", name)
+            self.assertNotIn("origin_base", finding, name)
+
+    def test_without_a_line_counter_only_a_new_file_is_refused(self):
+        old = self._finding("a.py:9")
+        new = self._finding("new.py:1")
+        findings_mod.correct_origins([old, new], _scope(), {"a.py": DIFF})
+        self.assertEqual(old["origin"], "pre-existing")
+        self.assertEqual(new["origin"], "introduced")
+
+    def test_the_verifier_is_asked_and_its_answer_kept(self):
+        from radarhound.passes import verify as verify_mod
+        self.assertIn('"base":"path:line"', verify_mod.VERDICT_INSTRUCTION)
+        text = ('{"index":0,"verdict":"CONFIRMED","why":"x","evidence":[],'
+                '"origin":"pre-existing","base":".rh-base/src/a.py:7"}\n'
+                '{"index":1,"verdict":"CONFIRMED","why":"y","evidence":[],'
+                '"origin":"pre-existing","base":"somewhere old"}\n')
+        verdicts = verify_mod.parse_verdicts(text, 2)
+        self.assertEqual([v["base"] for v in verdicts], ["src/a.py:7", None])
+        _kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[0])
+        self.assertEqual(clean["base_cause"], "src/a.py:7")
+        _kind, clean = verify_mod._split_verdict({"file": "a.py"}, verdicts[1])
+        self.assertNotIn("base_cause", clean)
+
+    def test_the_line_counter_reads_the_base_commit(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        repo = Path(tempfile.mkdtemp(prefix="rh-test-base-")).resolve()
+        self.addCleanup(shutil.rmtree, str(repo), True)
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=str(repo), check=True,
+                                  capture_output=True, text=True).stdout
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        (repo / "a.py").write_text("1\n2\n3\n", encoding="utf-8")
+        git("add", "a.py")
+        git("commit", "-q", "-m", "base")
+        sha = git("rev-parse", "HEAD").strip()
+        count = findings_mod.base_line_counter(repo, sha)
+        self.assertEqual(count("a.py"), 3)
+        self.assertIsNone(count("missing.py"))
+        self.assertIsNone(findings_mod.base_line_counter(repo, None)("a.py"))
 
 
 class VerifyCauseTest(unittest.TestCase):

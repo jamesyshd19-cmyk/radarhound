@@ -23,6 +23,14 @@ change behaviour.
 - Slash commands from an installed release run its Python without
   PYTHONPATH; only a source checkout adds it, and installing from one
   warns. A refresh uses the package that runs now, not a stored path (#87).
+- A finding the verifier called pre-existing was relabelled "introduced"
+  whenever its cited lines were added, even when the change only rewrote
+  code that already had the defect, and the report then contradicted its
+  own Why. The verifier now names the pre-change line that had the defect;
+  when that line exists at the base, the finding stays pre-existing and its
+  Call line says where. When Radarhound does override the verifier, the
+  Call line says so: "introduced (the verifier said pre-existing;
+  corrected: ...)" (#96).
 
 ### Changed
 

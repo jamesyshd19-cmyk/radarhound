@@ -38,6 +38,11 @@ VERDICT_INSTRUCTION = (
     "this change adds or removes on the failing path, which adds or widens "
     "the defect. If no changed line is on the failing path, the origin is "
     'pre-existing; if you cannot name one, write exactly "cause":"none".'
+    ' "base":"path:line" for pre-existing: the line of the pre-change '
+    "file (`.rh-base/<path>`; write the path without `.rh-base/`) that "
+    "already had this same defect, or exactly \"base\":\"none\" if "
+    "you cannot point to one; when the change rewrote the code but kept "
+    "the defect, cite the old line."
     " For worsened, why_call also names what already failed before the "
     "change (the existing callers or paths),"
     ' "stakes":"money|stock|data|none",'
@@ -228,6 +233,21 @@ def _norm_cause(value):
     return None
 
 
+def _norm_base(value):
+    """The pre-change ``path:line`` that already had the defect (#96),
+    ``"none"``, or None; a ``.rh-base/`` prefix is dropped."""
+    if value is None:
+        return None
+    try:
+        text = str(value).strip().strip("`'\"").strip().replace("\\", "/")
+    except Exception:
+        return None
+    for prefix in ("./", ".rh-base/"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    return _norm_cause(text)
+
+
 def _norm_relation(value):
     """Return ``{"E1": "reverses|repeats|unrelated"}`` from the verifier's
     ``relation``; anything else is dropped."""
@@ -279,6 +299,7 @@ def _verdict_lines(text):
             ],
             "origin": _norm_choice(obj.get("origin"), ORIGINS),
             "cause": _norm_cause(obj.get("cause")),
+            "base": _norm_base(obj.get("base")),
             "stakes": _norm_choice(obj.get("stakes"), STAKES),
             "visible": _norm_visible(obj.get("visible")),
             "likelihood": _norm_choice(obj.get("likelihood"), LIKELIHOODS),
@@ -309,6 +330,7 @@ def parse_verdicts(text, count):
                 "evidence": [],
                 "origin": None,
                 "cause": None,
+                "base": None,
                 "stakes": None,
                 "visible": None,
                 "likelihood": None,
@@ -390,6 +412,8 @@ def _split_verdict(finding, verdict):
     clean["origin"] = verdict.get("origin")
     if verdict.get("cause") is not None:
         clean["cause"] = verdict.get("cause")
+    if verdict.get("base") is not None:
+        clean["base_cause"] = verdict.get("base")
     clean["stakes"] = verdict.get("stakes")
     clean["visible"] = verdict.get("visible")
     clean["likelihood"] = verdict.get("likelihood")

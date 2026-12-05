@@ -213,10 +213,19 @@ def _call_line(finding):
         except Exception:
             was, cause = "pre-existing", None
         if corrected:
-            # The verifier said otherwise; the diff decides.
-            parts.append("%s (not %s: %s)" % (origin, was, corrected))
+            # The verifier said otherwise and the diff decides; say whose
+            # word the Why is, or the two read as one self-contradiction
+            # (#96).
+            parts.append("%s (the verifier said %s; corrected: %s)"
+                         % (origin, was, corrected))
         elif origin in ("introduced", "worsened") and cause and cause != "none":
             parts.append("%s (cause %s)" % (origin, cause))
+        elif (origin == "pre-existing" and finding.get("origin_base")
+              and _head_is_preexisting(finding)):
+            # The cited lines are new, but the verifier showed the defect
+            # in the pre-change file (#96).
+            parts.append("pre-existing (lines rewritten; the defect was "
+                         "already at %s)" % finding.get("origin_base"))
         elif origin == "pre-existing" and not _head_is_preexisting(finding):
             # A group stays with the change's findings when any member
             # is new; say so, or the line contradicts the section (#61).
