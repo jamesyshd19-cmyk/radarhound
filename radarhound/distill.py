@@ -260,7 +260,8 @@ def apply_ops(lessons, batch, ops):
         indexes = _valid_indexes(op.get("items"), count)
         if indexes is None:
             print(
-                "radarhound: distill: dropping op with bad items: %r"
+                "radarhound: learning: a proposed lesson change was not "
+                "saved: it names no finding from this batch (items %r)"
                 % (op.get("items"),),
                 file=sys.stderr,
             )
@@ -272,23 +273,29 @@ def apply_ops(lessons, batch, ops):
             scope = op.get("scope")
             if kind not in KINDS:
                 print(
-                    "radarhound: distill: dropping add with bad kind: %r"
-                    % (kind,),
+                    "radarhound: learning: a proposed lesson was not saved: "
+                    "its kind %r is not one of %s"
+                    % (kind, ", ".join(sorted(KINDS))),
                     file=sys.stderr,
                 )
                 _drop("bad kind")
                 continue
             if not isinstance(text, str) or not 1 <= len(text) <= 300:
                 print(
-                    "radarhound: distill: dropping add with bad text",
+                    "radarhound: learning: a proposed lesson was not saved: "
+                    "its text is empty or longer than 300 characters",
                     file=sys.stderr,
                 )
                 _drop("bad text")
                 continue
             if not _scope_ok(scope, batch, indexes):
                 print(
-                    "radarhound: distill: dropping add whose scope "
-                    "matches no item file",
+                    "radarhound: learning: a proposed lesson was not saved: "
+                    "its file pattern %s matches none of the files it was "
+                    "learned from (%s)" % (
+                        scope if isinstance(scope, list) else repr(scope),
+                        ", ".join(sorted({str(batch[i].get("file") or "?")
+                                          for i in indexes}))),
                     file=sys.stderr,
                 )
                 _drop("bad scope")
@@ -315,8 +322,9 @@ def apply_ops(lessons, batch, ops):
             lesson = lessons_mod.get_lesson(lessons, op.get("id"))
             if lesson is None or lesson.get("retired"):
                 print(
-                    "radarhound: distill: dropping %s for unknown or "
-                    "retired id: %r" % (name, op.get("id")),
+                    "radarhound: learning: a proposed %s of lesson %r was "
+                    "not saved: there is no such lesson, or it is retired"
+                    % (name, op.get("id")),
                     file=sys.stderr,
                 )
                 _drop("unknown id")
@@ -325,7 +333,9 @@ def apply_ops(lessons, batch, ops):
                 text = op.get("text", "")
                 if not isinstance(text, str) or not 1 <= len(text) <= 300:
                     print(
-                        "radarhound: distill: dropping edit with bad text",
+                        "radarhound: learning: a proposed edit of lesson %r "
+                        "was not saved: its text is empty or longer than 300 "
+                        "characters" % (op.get("id"),),
                         file=sys.stderr,
                     )
                     _drop("bad text")
@@ -341,23 +351,26 @@ def apply_ops(lessons, batch, ops):
             why = op.get("why", "")
             if lesson is None or lesson.get("retired"):
                 print(
-                    "radarhound: distill: dropping retire for unknown or "
-                    "retired id: %r" % (op.get("id"),),
+                    "radarhound: learning: lesson %r was not retired: there "
+                    "is no such lesson, or it is retired already"
+                    % (op.get("id"),),
                     file=sys.stderr,
                 )
                 _drop("unknown id")
                 continue
             if not isinstance(why, str) or not why.strip():
                 print(
-                    "radarhound: distill: dropping retire with no reason",
+                    "radarhound: learning: lesson %r was not retired: no "
+                    "reason was given" % (op.get("id"),),
                     file=sys.stderr,
                 )
                 _drop("no reason")
                 continue
             if not _lesson_would_hide(lesson, batch, indexes):
                 print(
-                    "radarhound: distill: dropping retire citing items "
-                    "the lesson would not have hidden",
+                    "radarhound: learning: lesson %r was not retired: the "
+                    "findings it cites are ones the lesson would not have "
+                    "hidden" % (op.get("id"),),
                     file=sys.stderr,
                 )
                 _drop("would not hide")
@@ -367,7 +380,8 @@ def apply_ops(lessons, batch, ops):
             skipped += 1
         else:
             print(
-                "radarhound: distill: dropping unknown op: %r" % (name,),
+                "radarhound: learning: an unknown lesson action %r was "
+                "ignored" % (name,),
                 file=sys.stderr,
             )
             _drop("unknown op")

@@ -173,7 +173,19 @@ class DistillTest(unittest.TestCase):
         self.assertEqual(summary["added"], 0)
         self.assertEqual(summary["strengthened"], 0)
         self.assertEqual(summary["skipped"], 1)
-        self.assertIn("dropping", err)
+        # #100: each drop says in plain words what was not saved and why.
+        self.assertNotIn("dropping", err)
+        self.assertIn("a proposed lesson was not saved: its kind 'hint' is "
+                      "not one of check, fact, suppress", err)
+        self.assertIn("a proposed lesson was not saved: its text is empty",
+                      err)
+        self.assertIn("a proposed lesson was not saved: its file pattern "
+                      "['**/nowhere/**'] matches none of the files it was "
+                      "learned from (app/sync/a.py)", err)
+        self.assertIn("a proposed strengthen of lesson 'L9' was not saved: "
+                      "there is no such lesson", err)
+        self.assertIn("a proposed lesson change was not saved: it names no "
+                      "finding from this batch (items [7])", err)
         self.assertEqual(len(lessons_mod.load_lessons(self.repo)), 1)
 
     def test_failed_call_leaves_batch_undistilled(self):
@@ -248,7 +260,8 @@ class DistillTest(unittest.TestCase):
         old = lessons_mod.get_lesson(
             lessons_mod.load_lessons(self.repo), "L1")
         self.assertFalse(old["retired"])
-        self.assertIn("dropping", err)
+        self.assertIn("lesson 'L1' was not retired: the findings it cites "
+                      "are ones the lesson would not have hidden", err)
 
 
 if __name__ == "__main__":

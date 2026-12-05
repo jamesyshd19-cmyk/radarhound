@@ -40,6 +40,11 @@ change behaviour.
   nothing, so the PR showed no sign the push was checked. A clean push now
   gets a short "No findings" comment of its own; `post_quiet_reviews =
   false` turns that off, and the message says what happened (#101).
+- The learning step after `rh feedback` printed lines such as "distill:
+  dropping add whose scope matches no item file". They now say in plain
+  words what was not saved and why, e.g. "a proposed lesson was not saved:
+  its file pattern [...] matches none of the files it was learned from
+  (...)". The verdict itself is always recorded (#100).
 
 ### Changed
 
