@@ -378,6 +378,19 @@ class VersionTest(unittest.TestCase):
         self.assertTrue(line.startswith("rh %s (" % __version__), line)
         self.assertIn(str(Path(cli_mod.__file__).resolve().parent), line)
 
+    def test_version_is_one_line_in_a_narrow_terminal(self):
+        # argparse's version action wrapped the folder at the terminal width.
+        old = os.environ.get("COLUMNS")
+        os.environ["COLUMNS"] = "20"
+        self.addCleanup(
+            lambda: os.environ.pop("COLUMNS", None) if old is None
+            else os.environ.__setitem__("COLUMNS", old))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit):
+                cli_mod.main(["--version"])
+        self.assertEqual(out.getvalue(), cli_mod.version_line() + "\n")
+
 
 if __name__ == "__main__":
     unittest.main()
