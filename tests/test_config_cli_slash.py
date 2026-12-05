@@ -313,6 +313,20 @@ class SlashTest(unittest.TestCase):
         self.assertFalse(
             (self.shadow / ".radarhound" / "slash.json").exists())
 
+    def test_no_flag_installs_into_the_repos_commands_folder(self):
+        # #136: no flag was refused; it now uses <repo>/.claude/commands.
+        _write_config(self.shadow, 'report_mode = "hound"\n')
+        with _chdir(self.shadow):
+            code, _out, err = _run_cli(["slash", "install"])
+        self.assertEqual(code, 0, err)
+        for name in self._names():
+            self.assertTrue(
+                (self.shadow / ".claude" / "commands" / name).is_file(), name)
+        marker = json.loads((self.shadow / ".radarhound" / "slash.json")
+                            .read_text(encoding="utf-8"))
+        self.assertEqual(Path(marker["dir"]).resolve(),
+                         (self.shadow / ".claude" / "commands").resolve())
+
     def test_dir_and_user_are_exclusive(self):
         with _chdir(self.shadow):
             with contextlib.redirect_stderr(io.StringIO()):
