@@ -50,6 +50,10 @@ change behaviour.
   and the home folder masked) and says to run `rh canary <engine>`; the
   router b classifier says the same, and its calls.jsonl entry now records
   the error (#95).
+- A citation past the end of its file was flagged but stayed in Evidence as
+  if it were proof. Such an Evidence entry is now removed (the warning says
+  so), and a finding whose own location is past the end of its file is
+  marked unsure, with the reason (#105).
 
 ### Changed
 

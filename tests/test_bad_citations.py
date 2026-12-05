@@ -50,6 +50,33 @@ class FlagTest(unittest.TestCase):
         self.assertEqual(finding["bad_cites"],
                          ["src/lib.py:769 (the file has 3 lines)"])
 
+    def test_a_bad_evidence_entry_is_removed_and_said_so(self):
+        # #105: flagged, but it still sat in Evidence as if it were proof.
+        finding = _finding(evidence=["src/app.py:3", "src/lib.py:769",
+                                     "src/lib.py:2-40"])
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["evidence"], ["src/app.py:3"])
+        self.assertEqual(finding["evidence_dropped"],
+                         ["src/lib.py:769", "src/lib.py:2-40"])
+        self.assertNotIn("unsure", finding)
+        line = output_mod.bad_cites_line(finding)
+        self.assertTrue(line.endswith("2 entries were removed from "
+                                      "Evidence."), line)
+
+    def test_a_location_past_the_end_makes_the_finding_unsure(self):
+        finding = _finding(line_start=808, line_end=845,
+                           evidence=["src/app.py:808-845"],
+                           verdict="CONFIRMED")
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["verdict"], "UNSURE")
+        self.assertTrue(finding["unsure"])
+        self.assertEqual(finding["unsure_why"],
+                         "its own location, src/app.py:808, is past the end "
+                         "of the file (10 lines)")
+        self.assertEqual(finding["evidence"], [])
+        self.assertIn("It was removed from Evidence.",
+                      output_mod.bad_cites_line(finding))
+
     def test_body_range_and_location(self):
         finding = _finding(
             line_start=12, line_end=14,

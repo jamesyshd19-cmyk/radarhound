@@ -707,9 +707,54 @@ def flag_bad_citations(findings, snapshot_dir):
         if bad:
             finding["bad_cites"] = bad
             flagged += 1
+            _drop_bad_evidence(finding, file_path, line_count)
         else:
             finding.pop("bad_cites", None)
     return flagged
+
+
+def _drop_bad_evidence(finding, file_path, line_count):
+    """Act on cites past the end of their file (#105): an Evidence entry
+    that cites one is removed (listed in ``evidence_dropped``), and a
+    finding whose own location is one becomes UNSURE. The warning line
+    still names them."""
+
+    def past_end(path, number):
+        total = line_count(path)
+        return total is not None and number > total
+
+    evidence = finding.get("evidence")
+    if isinstance(evidence, list):
+        kept, dropped = [], []
+        for item in evidence:
+            bad_here = False
+            for match in _CITE_RE.finditer(str(item)):
+                path = _cite_path(match.group(1))
+                if "/" not in path:
+                    if path != file_path.rsplit("/", 1)[-1]:
+                        continue
+                    path = file_path
+                numbers = [int(match.group(2))]
+                if match.group(3):
+                    numbers.append(int(match.group(3)))
+                if any(past_end(path, n) for n in numbers):
+                    bad_here = True
+            (dropped if bad_here else kept).append(item)
+        if dropped:
+            finding["evidence"] = kept
+            finding["evidence_dropped"] = dropped
+    try:
+        start = int(finding.get("line_start") or 0)
+    except (TypeError, ValueError):
+        start = 0
+    if file_path and start and past_end(file_path, start):
+        # The finding points at a line that does not exist: it cannot be
+        # settled from the code it names.
+        finding["verdict"] = "UNSURE"
+        finding["unsure"] = True
+        finding["unsure_why"] = (
+            "its own location, %s:%d, is past the end of the file (%d "
+            "lines)" % (file_path, start, line_count(file_path)))
 
 
 def snapshot_lines(snapshot_dir, file_path):
