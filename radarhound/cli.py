@@ -952,10 +952,17 @@ def _main_slash(args):
     if getattr(args, "slash_cmd", None) == "install":
         try:
             user = bool(getattr(args, "user", False))
+            given = getattr(args, "dir", None)
+            if given is not None and not str(given).strip():
+                print("radarhound: --dir needs a folder; leave it out to "
+                      "install into %s"
+                      % (Path(root) / ".claude" / "commands"),
+                      file=sys.stderr)
+                return 2
             if user:
                 out_dir = slash_mod.user_commands_dir()
-            elif getattr(args, "dir", None):
-                out_dir = Path(args.dir)
+            elif given is not None:
+                out_dir = Path(given)
             else:
                 # #136: no flag means this repository's own commands
                 # folder, where setup and a refresh write them too.
