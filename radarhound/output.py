@@ -71,6 +71,31 @@ def _one_line(text):
     return " ".join(str(text or "").split())
 
 
+def findings_breakdown(payload):
+    """One line whose parts add up to every finding in the JSON (#123):
+    `Proposed:` counts code findings with a heading of their own; the
+    rest are pre-existing, tests and docs, or grouped under another
+    finding. None when there is nothing to explain."""
+    items = [item for item in (payload.get("findings") or [])
+             if isinstance(item, dict)]
+    grouped = sum(1 for item in items
+                  if "group" in item and not item.get("group_head"))
+    heads = [item for item in items
+             if "group" not in item or item.get("group_head")]
+    code = [item for item in heads if _is_code_finding(item)]
+    old = sum(1 for item in code if _head_is_preexisting(item))
+    other = len(heads) - len(code)
+    if not grouped and not old and not other:
+        return None
+    parts = ["%d code" % len(code)
+             + (" (%d of them pre-existing)" % old if old else "")]
+    if other:
+        parts.append("%d tests and docs" % other)
+    if grouped:
+        parts.append("%d grouped with another finding" % grouped)
+    return "Findings: %d in all: %s" % (len(items), ", ".join(parts))
+
+
 def carried_note(finding):
     """Why a carried finding is listed and what it means (#119)."""
     parts = ["carried from %s" % (
@@ -791,22 +816,10 @@ def render_markdown(payload, chunks, scope):
         _proposed = "Proposed: %d fix now, %d lean, %d separate task" % (
             _fix_now, _lean, _separate,
         )
-    try:
-        _grouped = sum(
-            1 for item in (payload.get("findings") or [])
-            if isinstance(item, dict) and "group" in item
-            and not item.get("group_head"))
-    except Exception:
-        _grouped = 0
-    if _grouped:
-        # #123: the counts are per heading; say where the rest are.
-        _proposed += (" (counted per heading; %d more %s listed as "
-                      "\"Also:\" under %s)" % (
-                          _grouped,
-                          "finding is" if _grouped == 1 else "findings are",
-                          "its group's heading" if _grouped == 1
-                          else "their group's heading"))
     lines.append(_proposed)
+    _breakdown = findings_breakdown(payload)
+    if _breakdown:
+        lines.append(_breakdown)
     lines.append("Reason: %s" % payload["decision"]["reason"])
     if payload.get("status") == "incomplete":
         try:
