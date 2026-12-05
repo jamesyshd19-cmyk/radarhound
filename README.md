@@ -159,6 +159,7 @@ questions, so run `rh setup` in a terminal.
 | `rh stats` | Report reviews, findings, time and money |
 | `rh config` | Show, get or set a config value |
 | `rh slash install --dir <dir>` | Install `/rh-*` slash commands for Claude Code |
+| `rh --version` | Print the version and the folder it runs from |
 | `rh page` | Write a page showing every option and the recent runs |
 
 Exit codes: 0 reviewed, 1 incomplete or failed calls, 2 refused or git error, 3 an engine has no passing canary or another review is already running.

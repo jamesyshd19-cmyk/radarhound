@@ -285,5 +285,19 @@ class SlashTest(unittest.TestCase):
                 self.assertTrue((self.cmds / name).is_file(), name)
 
 
+class VersionTest(unittest.TestCase):
+    def test_version_names_the_release_and_where_it_runs_from(self):
+        # #86
+        from radarhound import __version__
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as raised:
+                cli_mod.main(["--version"])
+        self.assertEqual(raised.exception.code, 0)
+        line = out.getvalue().strip()
+        self.assertTrue(line.startswith("rh %s (" % __version__), line)
+        self.assertIn(str(Path(cli_mod.__file__).resolve().parent), line)
+
+
 if __name__ == "__main__":
     unittest.main()

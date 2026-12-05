@@ -4,6 +4,13 @@ What changed in each release. The newest release is first. Versions follow
 [semantic versioning](https://semver.org); before 1.0, a minor version may
 change behaviour.
 
+## [Unreleased]
+
+### Added
+
+- `rh --version` prints the version and the folder it runs from, so a
+  stale copy earlier on PATH is easy to spot (#86).
+
 ## [0.1.7] - 2026-12-05
 
 ### Fixed

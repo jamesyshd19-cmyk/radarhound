@@ -8,10 +8,23 @@ import argparse
 import sys
 
 
+def version_line():
+    """``rh <version> (<package folder>)``: the folder shows which of
+    several installs (a uv tool, pip, a source checkout) is running (#86)."""
+    from pathlib import Path
+
+    from . import __version__
+
+    return "rh %s (%s)" % (__version__, Path(__file__).resolve().parent)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="rh", description="Radarhound code reviewer"
     )
+    parser.add_argument(
+        "--version", action="version", version=version_line(),
+        help="print the version and where it is installed, then exit")
     parser.add_argument(
         "--memory-dir", default=".radarhound/memory",
         dest="memory_dir",
