@@ -127,21 +127,44 @@ def _review_lock_holder(data):
 
 
 def _lock_host():
+    """Who can see this process's pid: the host name, the OS family and,
+    on Linux, the pid namespace and boot id. WSL and a container that
+    share the host name differ in the rest, so neither judges the other's
+    pid (#106)."""
     import socket
     try:
-        return socket.gethostname() or ""
+        name = socket.gethostname() or ""
     except OSError:
+        name = ""
+    if not name:
         return ""
+    parts = [name, os.name]
+    try:
+        parts.append(os.readlink("/proc/self/ns/pid"))
+    except (OSError, AttributeError, NotImplementedError):
+        pass
+    try:
+        with open("/proc/sys/kernel/random/boot_id",
+                  encoding="ascii") as handle:
+            parts.append(handle.read().strip())
+    except OSError:
+        pass
+    return "|".join(parts)
+
+
+#: Largest pid any supported system hands out.
+_PID_MAX = 2 ** 31 - 1
 
 
 def _pid_running(pid):
-    """True when ``pid`` is a running process on this machine, False when
-    it is not, None when that cannot be told (#106)."""
+    """True when ``pid`` is a running process here, False when it is not
+    (or is a zombie nobody reaped), None when that cannot be told
+    (#106). Never raises."""
     try:
         pid = int(pid)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if pid <= 0:
+    if pid <= 0 or pid > _PID_MAX:
         return None
     if pid == os.getpid():
         return True
@@ -149,7 +172,11 @@ def _pid_running(pid):
         # os.kill(pid, 0) would terminate the process on Windows.
         try:
             import ctypes
+            from ctypes import wintypes
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [
+                wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
             handle = kernel32.OpenProcess(0x1000, False, pid)
             if not handle:
                 err = ctypes.get_last_error()
@@ -159,14 +186,14 @@ def _pid_running(pid):
                     return True
                 return None
             try:
-                code = ctypes.c_ulong()
+                code = wintypes.DWORD()
                 if not kernel32.GetExitCodeProcess(handle,
                                                    ctypes.byref(code)):
                     return None
                 return code.value == 259    # STILL_ACTIVE
             finally:
                 kernel32.CloseHandle(handle)
-        except (OSError, AttributeError, ValueError):
+        except Exception:
             return None
     try:
         os.kill(pid, 0)
@@ -174,15 +201,24 @@ def _pid_running(pid):
         return False
     except PermissionError:
         return True
-    except (OSError, OverflowError):
+    except Exception:
         return None
+    try:
+        with open("/proc/%d/stat" % pid, encoding="ascii",
+                  errors="replace") as handle:
+            # "pid (comm) S ...": the state follows the last ")".
+            if handle.read().rpartition(")")[2].split()[:1] == ["Z"]:
+                return False
+    except OSError:
+        pass
     return True
 
 
 def _lock_holder_dead(data):
-    """True when the lock was written on this machine by a process that
-    is no longer running. A lock with no host (older versions) or from
-    another machine is left to the age limit."""
+    """True when the lock was written where this process can see its pid
+    (same :func:`_lock_host`) by a process that is no longer running. A
+    lock with no host (older versions) or from elsewhere is left to the
+    age limit."""
     if not isinstance(data, dict):
         return False
     host = data.get("host")
@@ -2804,6 +2840,12 @@ def run_review(repo=None, base=None, head=None, full=False, dry_run=False,
                 _mtime = 0.0
             if _mtime and (time.time() - _mtime) > limit_s:
                 stale = True
+        if stale and readable:
+            # Another run may have replaced the same stale lock a moment
+            # ago; only remove the one that was judged.
+            _again, _ = _read_review_lock_info(lock_path)
+            if _again != data:
+                stale = False
         if stale:
             if readable:
                 _pid = (data or {}).get("pid", "?")

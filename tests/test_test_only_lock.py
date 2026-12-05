@@ -363,11 +363,58 @@ class LockBusyTest(unittest.TestCase):
         import sys
         from radarhound import review as review_mod
         self.assertTrue(review_mod._pid_running(os.getpid()))
+        live = subprocess.Popen([sys.executable, "-c",
+                                 "import time; time.sleep(30)"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        self.assertTrue(review_mod._pid_running(live.pid))
         proc = subprocess.Popen([sys.executable, "-c", "pass"])
         proc.wait()
         self.assertFalse(review_mod._pid_running(proc.pid))
-        self.assertIsNone(review_mod._pid_running("x"))
-        self.assertIsNone(review_mod._pid_running(0))
+        for odd in ("x", 0, float("inf"), float("nan"), 5000000000, None):
+            self.assertIsNone(review_mod._pid_running(odd), odd)
+
+    def test_a_lock_from_another_pid_space_keeps_the_age_rule(self):
+        # WSL and some containers share the host name, not the pids.
+        import unittest.mock as mock
+        from radarhound import review as review_mod
+        here = review_mod._lock_host()
+        self.assertIn("|%s" % os.name, here)
+        name = here.split("|", 1)[0]
+        with mock.patch.object(review_mod, "_pid_running",
+                               return_value=False):
+            self.assertTrue(review_mod._lock_holder_dead(
+                {"pid": 5, "host": here}))
+            for other in (name, name + "|other-os", ""):
+                self.assertFalse(review_mod._lock_holder_dead(
+                    {"pid": 5, "host": other}), other)
+
+    def test_a_lock_replaced_meanwhile_is_not_removed(self):
+        import unittest.mock as mock
+        from radarhound import review as review_mod
+        lock = _write_lock(self.repo, {
+            "pid": 424242, "host": review_mod._lock_host(),
+            "started": time.time(), "argv": []})
+        real = review_mod._read_review_lock_info
+        calls = []
+
+        def reader(path):
+            calls.append(path)
+            data, ok = real(path)
+            if len(calls) == 2:   # another run swapped it in between
+                data = dict(data, pid=777)
+            return data, ok
+
+        with mock.patch.object(review_mod, "_pid_running",
+                               return_value=False),                 mock.patch.object(review_mod, "_read_review_lock_info",
+                                  side_effect=reader):
+            with redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    review_mod.run_review(
+                        repo=str(self.repo), base="main", head="feat",
+                        no_fetch=True, engines=_empty_engines())
+        self.assertEqual(raised.exception.code, 3)
+        self.assertTrue(lock.exists())
 
     def test_unreadable_stale_lock_replaced(self):
         from radarhound.review import run_review
