@@ -210,15 +210,18 @@ def _base_line_exists(base, new_files, base_lines):
     the change added is refused."""
     path, _sep, numbers = base.rpartition(":")
     try:
-        first = int(numbers.split("-", 1)[0])
+        first, _dash, last = numbers.partition("-")
+        first = int(first)
+        last = int(last) if last else first
     except ValueError:
         return False
-    if first < 1 or _is_touched(path, {_norm_path(n) for n in new_files}):
+    if (first < 1 or last < first
+            or _is_touched(path, {_norm_path(n) for n in new_files})):
         return False
     if base_lines is None:
         return True
     total = base_lines(path)
-    return total is not None and first <= total
+    return total is not None and last <= total
 
 
 def _norm_path(name):
@@ -252,10 +255,16 @@ def base_line_counter(repo, base_sha):
         if not base_sha or not path:
             return None
         if path not in cache:
+            spec = "%s:%s" % (base_sha, path)
             try:
-                text = gitutil.run(["show", "%s:%s" % (base_sha, path)],
-                                   cwd=repo)
-                cache[path] = len(text.splitlines())
+                # A folder (or a submodule) is no file: "git show" would
+                # print its listing and that would pass as lines.
+                if gitutil.run(["cat-file", "-t", spec],
+                               cwd=repo).strip() != "blob":
+                    cache[path] = None
+                else:
+                    text = gitutil.run(["show", spec], cwd=repo)
+                    cache[path] = len(text.splitlines())
             except Exception:
                 cache[path] = None
         return cache[path]
@@ -334,15 +343,6 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
         path = str(finding.get("file") or "")
         if path in moved:
             continue
-        # The verifier pointed at the same defect in the pre-change code:
-        # the change rewrote the lines but kept the defect, so new lines
-        # are no proof of a new defect (#96). A "base" line in a file the
-        # change added is no base.
-        base = _norm_path(finding.get("base_cause"))
-        if base and base != "none" and _base_line_exists(
-                base, new_files, base_lines):
-            finding["origin_base"] = base
-            continue
         cited = _cited(finding, path)
         added = added_by_file.get(path, {})
         # Code carried over from a file this change deleted is old code,
@@ -365,6 +365,16 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
             # be the half the change kept.
             if any(number in _rewritten_lines(texts.get(path, ""))
                    for number in cited):
+                continue
+            # Every cited line is new, but the verifier pointed at the same
+            # defect in the pre-change code: the change rewrote the code and
+            # kept the defect, so new lines are no proof of a new one (#96).
+            # Only here, where it would otherwise be relabelled: a finding
+            # on untouched lines needs no note, and one in a new file is new.
+            base = _norm_path(finding.get("base_cause"))
+            if base and base != "none" and _base_line_exists(
+                    base, new_files, base_lines):
+                finding["origin_base"] = base
                 continue
             why = "every line it cites was added by this change"
         finding["origin_was"] = "pre-existing"
