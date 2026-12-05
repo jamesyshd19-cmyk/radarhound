@@ -350,6 +350,37 @@ class ClassifierNoteTest(unittest.TestCase):
         note = self._decide(None, getter=broken)
         self.assertIn("could not start; 3 docs were reviewed", note)
 
+    def test_doc_left_out_of_an_answer_is_not_counted(self):
+        # Batch 1 answers but leaves out its doc; batch 2 fails; batch 3
+        # is stopped. The failure cost two docs, not three.
+        from radarhound.engines import EngineResult
+
+        class _Second(_StubEngine):
+            def run(self, task, workdir, tools, model, effort,
+                    task_name=None):
+                self.calls.append(task)
+                if len(self.calls) == 1:
+                    return EngineResult(text="{}", seconds=0.1, rc=0)
+                return EngineResult(text="", seconds=0.1, rc=1)
+
+        note = self._decide(_Second(name="stubc"))
+        self.assertIn("; 2 docs were reviewed as decisions", note)
+
+    def test_every_payload_path_gets_the_note(self):
+        from radarhound import doctype as doctype_mod
+        from radarhound import review as review_mod
+        self.addCleanup(setattr, doctype_mod, "LAST_NOTE", None)
+        doctype_mod.LAST_NOTE = "the doc classifier (x) failed (exit 1)"
+        notes = review_mod._add_classifier_note(["other"])
+        self.assertEqual(notes, ["other", doctype_mod.LAST_NOTE])
+        self.assertEqual(review_mod._add_classifier_note(notes), notes)
+        doctype_mod.LAST_NOTE = None
+        self.assertEqual(review_mod._add_classifier_note([]), [])
+        source = Path(review_mod.__file__).read_text(encoding="utf-8")
+        for notes_name in ("_engine_notes", "_early_engine_notes",
+                           "_eval_notes"):
+            self.assertIn("_add_classifier_note(%s)" % notes_name, source)
+
     def test_success_has_no_note(self):
         engine = _StubEngine(name="stubc", answers={
             "a.md": "decision", "b.md": "prose", "c.md": "decision"})

@@ -489,6 +489,19 @@ def _engine_fallback(notes, message):
         notes.append(message)
 
 
+def _add_classifier_note(notes):
+    """Append the doc classifier's failure note, if any, to ``notes``
+    (#45); every path that builds a payload calls this."""
+    try:
+        from . import doctype as doctype_mod
+        note = doctype_mod.LAST_NOTE
+    except Exception:
+        note = None
+    if note and note not in notes:
+        notes.append(note)
+    return notes
+
+
 def _repeat_engine_notes(notes):
     """Repeat the engine notes as the review ends.
 
@@ -2129,6 +2142,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             mode_hidden=[],
             **_budget_payload_kwargs(cfg),
         )
+        _add_classifier_note(_early_engine_notes)
         if _early_engine_notes:
             payload["engine_notes"] = list(_early_engine_notes)
         json_path, md_path = output_mod.write_review(
@@ -2521,12 +2535,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             _engine_notes.append(
                 "hunt calls failed on %s; %s answered those"
                 % (hunt_name, ", ".join(_hunt_others)))
-    try:
-        from . import doctype as _note_doctype_mod
-        if _note_doctype_mod.LAST_NOTE:
-            _engine_notes.append(_note_doctype_mod.LAST_NOTE)
-    except Exception:
-        pass
+    _add_classifier_note(_engine_notes)
     if _engine_notes:
         payload["engine_notes"] = list(_engine_notes)
     _slept_s = 0.0
@@ -3133,6 +3142,7 @@ def run_eval_review(repo, base_sha, head_sha, cfg, engines=None,
         history_dropped=history_dropped,
         **_budget_payload_kwargs(cfg),
     )
+    _add_classifier_note(_eval_notes)
     if _eval_notes:
         payload["engine_notes"] = list(_eval_notes)
     try:

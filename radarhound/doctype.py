@@ -46,8 +46,11 @@ def _docs_word(count):
 def _cost_note(engine_name, why, verdicts):
     """The note for a classifier that did not finish: ``why`` it stopped
     and how many docs were reviewed as decisions without it."""
+    # A doc an answered batch left out fell open for another reason.
     fell_open = sum(1 for verdict in verdicts.values()
-                    if getattr(verdict, "by", "") == "fail-open")
+                    if getattr(verdict, "by", "") == "fail-open"
+                    and getattr(verdict, "why", "")
+                    != "missing from model answer")
     return ("the doc classifier (%s) %s; %s reviewed as decisions "
             "without it" % (
                 engine_name, why, _docs_word(fell_open)
