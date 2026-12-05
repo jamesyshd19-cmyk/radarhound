@@ -34,6 +34,25 @@ class Verdict:
 #: read it from there.
 LAST_STATUS = None
 
+#: When the classifier failed or was skipped: one sentence that says why
+#: and what it cost, for an ``Engine note:`` line (#45); else None.
+LAST_NOTE = None
+
+
+def _docs_word(count):
+    return "%d doc%s" % (count, "" if count == 1 else "s")
+
+
+def _cost_note(engine_name, why, verdicts):
+    """The note for a classifier that did not finish: ``why`` it stopped
+    and how many docs were reviewed as decisions without it."""
+    fell_open = sum(1 for verdict in verdicts.values()
+                    if getattr(verdict, "by", "") == "fail-open")
+    return ("the doc classifier (%s) %s; %s reviewed as decisions "
+            "without it" % (
+                engine_name, why, _docs_word(fell_open)
+                + (" was" if fell_open == 1 else " were")))
+
 
 def recent_classifier_failures(calls_file, engine_name, n=3):
     """Count failures among the last ``n`` doctype records (B16).
@@ -454,8 +473,9 @@ def _parse_answer(answer_text, batch):
 
 def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doctype", workdir=None):
     """Classify docs; return {path: Verdict}."""
-    global LAST_STATUS
+    global LAST_STATUS, LAST_NOTE
     LAST_STATUS = None
+    LAST_NOTE = None
     from . import calllog as calllog_mod
 
     mode = getattr(cfg, "review_docs", "auto") or "auto"
@@ -525,6 +545,7 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
         except Exception:
             getter_name = "claude"
         LAST_STATUS = (getter_name, "failed")
+        LAST_NOTE = _cost_note(getter_name, "could not start", verdicts)
         return verdicts
     try:
         engine_name = getattr(engine, "name", None) or getattr(cfg, "classifier_engine", "claude")
@@ -559,9 +580,14 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
                          "(engine %s)" % engine_name),
                 )
             LAST_STATUS = (engine_name, "skipped")
+            LAST_NOTE = _cost_note(
+                engine_name,
+                "was skipped because its last 3 calls failed (run `rh "
+                "canary %s`)" % engine_name, verdicts)
             return verdicts
     classifier_status = "ok"
     classifier_stopped = False
+    failure_kind = None
     for batch in batches:
         if classifier_stopped:
             for stop_path, _stop_lines, _stop_names, _stop_excerpt in batch:
@@ -601,6 +627,15 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
             fail_reason = str(exc)[:200]
             answer_text = ""
             answer_rc = 1
+        call_error = None
+        if not got_answer:
+            call_error = "error: %s" % fail_reason if fail_reason else "error"
+        elif answer_rc != 0:
+            try:
+                from .engines import failure_reason as _failure_reason
+                call_error = _failure_reason(result, answer_rc, answer_text)
+            except Exception:
+                call_error = "exit %s" % answer_rc
         if calls_file is not None:
             try:
                 calls_path = Path(calls_file)
@@ -618,6 +653,7 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
                     pass_name="doctype",
                     usage=(getattr(result, "usage", None)
                            if got_answer else None),
+                    error=call_error,
                 )
             except Exception:
                 pass
@@ -637,6 +673,9 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
                 )
             classifier_status = "failed"
             classifier_stopped = True
+            # Only the kind ("exit 1", "timed out") reaches the report;
+            # the engine's own words stay in calls.jsonl.
+            failure_kind = str(call_error or "error").split(":", 1)[0]
             continue
         parsed = _parse_answer(answer_text, batch)
         for parsed_path, _parsed_lines, _parsed_names, _parsed_excerpt in batch:
@@ -664,6 +703,10 @@ def decide(docs, cfg, engine_getter, repo=None, calls_file=None, review_id="doct
                 why=why_val,
             )
     LAST_STATUS = (engine_name, classifier_status)
+    if classifier_status == "failed":
+        LAST_NOTE = _cost_note(
+            engine_name, "failed (%s; the call is in "
+            ".radarhound/calls.jsonl)" % failure_kind, verdicts)
     return verdicts
 
 

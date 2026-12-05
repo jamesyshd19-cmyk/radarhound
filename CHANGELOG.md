@@ -50,6 +50,13 @@ change behaviour.
   is empty when a review runs from Python or a slash command. Before, the
   time was UTC with no age, and the arguments were often blank. `rh
   follow` now stamps its lines in local time too (#51).
+- When the doc classifier fails, is skipped or cannot start, an `Engine
+  note:` line (in the report and the posted comment) says why and what it
+  cost: "the doc classifier (opencode) failed (exit 1; the call is in
+  .radarhound/calls.jsonl); 3 docs were reviewed as decisions without
+  it". Its failed calls in `calls.jsonl` carry an `error`, as other
+  engine calls do. Before, the header said only `Classifier: opencode
+  failed` (#45).
 
 ## [0.1.6] - 2026-12-04
 

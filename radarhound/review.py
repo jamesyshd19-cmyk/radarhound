@@ -1082,6 +1082,7 @@ def _classify_changed_docs(root, scope, cfg, engines, calls_file, review_id,
     from . import router as router_mod
 
     doctype_mod.LAST_STATUS = None
+    doctype_mod.LAST_NOTE = None
     doc_paths = [
         item.path for item in scope.files
         if router_mod.is_docs_file(item.path, cfg)
@@ -2520,6 +2521,12 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             _engine_notes.append(
                 "hunt calls failed on %s; %s answered those"
                 % (hunt_name, ", ".join(_hunt_others)))
+    try:
+        from . import doctype as _note_doctype_mod
+        if _note_doctype_mod.LAST_NOTE:
+            _engine_notes.append(_note_doctype_mod.LAST_NOTE)
+    except Exception:
+        pass
     if _engine_notes:
         payload["engine_notes"] = list(_engine_notes)
     _slept_s = 0.0

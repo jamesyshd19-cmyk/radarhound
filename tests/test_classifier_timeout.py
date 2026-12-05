@@ -305,6 +305,57 @@ class InRunStopTest(unittest.TestCase):
         self.assertEqual(doctype_mod.LAST_STATUS, ("stubc", "failed"))
 
 
+class ClassifierNoteTest(unittest.TestCase):
+    """#45: a classifier that did not finish says why and what it cost."""
+
+    def _decide(self, engine, getter=None, calls_file=None, docs=3):
+        from radarhound import doctype as doctype_mod
+        cfg = dataclasses.replace(
+            config_mod.default_config(), doc_classify_max_chars=10)
+        paths = [("%s.md" % name, DECISION_TEXT) for name in "abc"[:docs]]
+        doctype_mod.decide(paths, cfg, getter or (lambda: engine),
+                           calls_file=calls_file)
+        return doctype_mod.LAST_NOTE
+
+    def test_failed_batch_names_kind_and_cost(self):
+        tmpdir = Path(tempfile.mkdtemp(prefix="rh-test-45-"))
+        self.addCleanup(shutil.rmtree, str(tmpdir), True)
+        calls = tmpdir / "calls.jsonl"
+        note = self._decide(_StubEngine(name="stubc", fail_rc=True),
+                            calls_file=calls)
+        self.assertEqual(
+            note, "the doc classifier (stubc) failed (exit 1; the call is "
+            "in .radarhound/calls.jsonl); 3 docs were reviewed as "
+            "decisions without it")
+        record = json.loads(calls.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(record["error"], "exit 1")
+
+    def test_raised_call_is_an_error_and_its_text_stays_local(self):
+        note = self._decide(_StubEngine(name="stubc", fail=True), docs=1)
+        self.assertIn("failed (error; the call is in", note)
+        self.assertNotIn("model down", note)
+        self.assertIn("1 doc was reviewed as decisions", note)
+
+    def test_skipped_and_unstartable(self):
+        tmpdir = Path(tempfile.mkdtemp(prefix="rh-test-45s-"))
+        self.addCleanup(shutil.rmtree, str(tmpdir), True)
+        calls = BreakerDecideTest()._calls_with_three_failures(tmpdir, "stubc")
+        note = self._decide(_StubEngine(name="stubc"), calls_file=calls)
+        self.assertIn("was skipped because its last 3 calls failed (run "
+                      "`rh canary stubc`)", note)
+
+        def broken():
+            raise RuntimeError("not installed")
+
+        note = self._decide(None, getter=broken)
+        self.assertIn("could not start; 3 docs were reviewed", note)
+
+    def test_success_has_no_note(self):
+        engine = _StubEngine(name="stubc", answers={
+            "a.md": "decision", "b.md": "prose", "c.md": "decision"})
+        self.assertIsNone(self._decide(engine))
+
+
 class ClassifierStatusHeaderTest(unittest.TestCase):
     def _case(self, classifier_status):
         from radarhound import doctype as doctype_mod
