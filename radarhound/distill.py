@@ -192,7 +192,8 @@ def _scope_split(scope, batch, indexes):
             return None
     files = [str(batch[i].get("file") or "") for i in indexes]
     matched, unmatched = [], []
-    for glob in scope:
+    # A pattern named twice is kept and named once.
+    for glob in dict.fromkeys(scope):
         if any(path and config_mod.matches_any(path, [glob]) for path in files):
             matched.append(glob)
         else:
@@ -340,7 +341,7 @@ def apply_ops(lessons, batch, ops):
                         sources, _patterns(matched)),
                     file=sys.stderr,
                 )
-                scope = matched
+            scope = matched
             record = {
                 "id": lessons_mod.next_id(lessons),
                 "kind": kind,
