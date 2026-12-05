@@ -6,6 +6,8 @@ change behaviour.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-05
+
 ### Added
 
 - `rh review !123` means `--mr 123`, and `#42` or `PR#42` means `--pr 42`:
@@ -406,6 +408,7 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.9]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.5...v0.1.6
