@@ -255,16 +255,20 @@ def base_line_counter(repo, base_sha):
         if not base_sha or not path:
             return None
         if path not in cache:
-            spec = "%s:%s" % (base_sha, path)
             try:
-                # A folder (or a submodule) is no file: "git show" would
-                # print its listing and that would pass as lines.
-                if gitutil.run(["cat-file", "-t", spec],
-                               cwd=repo).strip() != "blob":
+                # Only a regular file counts: a folder or submodule would
+                # print a listing, a symlink its target path (#96 review).
+                entry = gitutil.run(["ls-tree", base_sha, "--", path],
+                                    cwd=repo).split(" ", 1)[0]
+                if entry not in ("100644", "100755"):
                     cache[path] = None
                 else:
-                    text = gitutil.run(["show", spec], cwd=repo)
-                    cache[path] = len(text.splitlines())
+                    text = gitutil.run(
+                        ["show", "%s:%s" % (base_sha, path)], cwd=repo)
+                    # Lines as git counts them: newlines, not form feeds
+                    # or Unicode separators inside a line.
+                    cache[path] = text.count("\n") + (
+                        1 if text and not text.endswith("\n") else 0)
             except Exception:
                 cache[path] = None
         return cache[path]

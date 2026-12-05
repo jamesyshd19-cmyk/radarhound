@@ -405,6 +405,35 @@ class BaseCauseTest(unittest.TestCase):
         self.assertIsNone(count("missing.py"))
         # A folder lists its entries under "git show"; it has no lines.
         self.assertIsNone(count("docs.v1"))
+
+    def test_the_counter_skips_symlinks_and_counts_newlines_only(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        repo = Path(tempfile.mkdtemp(prefix="rh-test-base-")).resolve()
+        self.addCleanup(shutil.rmtree, str(repo), True)
+
+        def git(*args, stdin=None):
+            return subprocess.run(["git", *args], cwd=str(repo), check=True,
+                                  capture_output=True, text=True,
+                                  input=stdin).stdout
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        # Form feeds and a line separator inside lines; no final newline.
+        (repo / "ff.py").write_bytes(
+            "a\x0cb\nc d\ne".encode("utf-8"))
+        git("add", "ff.py")
+        # A symlink, made in the index so it works on any file system.
+        target = git("hash-object", "-w", "--stdin", stdin="ff.py").strip()
+        git("update-index", "--add", "--cacheinfo",
+            "120000,%s,link.py" % target)
+        git("commit", "-q", "-m", "base")
+        sha = git("rev-parse", "HEAD").strip()
+        count = findings_mod.base_line_counter(repo, sha)
+        self.assertEqual(count("ff.py"), 3)
+        self.assertIsNone(count("link.py"))
         self.assertIsNone(findings_mod.base_line_counter(repo, None)("a.py"))
 
 
