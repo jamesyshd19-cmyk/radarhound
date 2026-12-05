@@ -32,7 +32,9 @@ change behaviour.
 - `rh follow --base` with a name that is not in the clone failed every
   tick until the follower timed out, and `--once` exited 0. It now stops
   at once with exit 2 and the branches that exist, and a failed `--once`
-  review exits 1 (#118).
+  review exits 1. The same holds for the config's `target_branch` when no
+  `--base` is given, and a first fetch that fails (a wrong `--source` or
+  `--branch`) stops with exit 2 instead of retrying for hours (#118).
 - A killed `rh follow` left its lock, and every later follower for that
   branch said "already running" until the file was deleted. The lock now
   records the process and machine, like the review lock, and a lock whose
