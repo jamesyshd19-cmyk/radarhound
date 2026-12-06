@@ -6,6 +6,11 @@ change behaviour.
 
 ## [Unreleased]
 
+### Added
+
+- Use the arrow keys to choose an agent in `rh setup` on supported terminals.
+  The numbered prompt is still available when arrow-key input is unavailable.
+
 ## [0.1.10] - 2026-12-06
 
 ### Fixed

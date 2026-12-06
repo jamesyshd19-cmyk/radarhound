@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -200,6 +201,64 @@ class SetupTest(unittest.TestCase):
                          "codex")
         self.assertEqual(setup_mod.choose_agent(out, ["opencode"], lambda _p: ""), "opencode")
         self.assertEqual(setup_mod.choose_agent(out, [], lambda _p: ""), "none")
+
+    def test_terminal_chooser_uses_arrows_and_enter_or_defaults_on_eof(self):
+        for final_key, selected in (("enter", "codex"), ("eof", "claude-code")):
+            with self.subTest(final_key=final_key):
+                stream = _Stream()
+                stream.isatty = lambda: True
+                stdin = _Stream("1\n")
+                stdin.isatty = lambda: True
+                out = setup_mod._Out(stream, False, False)
+                keys = iter(["down", "", "down", "up", final_key])
+                with (
+                    mock.patch.object(sys, "stdin", stdin),
+                    mock.patch.dict(os.environ, {"TERM": "xterm"}),
+                    contextlib.redirect_stdout(stream),
+                    mock.patch.object(
+                        setup_mod, "_terminal_keys",
+                        return_value=contextlib.nullcontext(lambda: next(keys)),
+                    ),
+                ):
+                    self.assertEqual(setup_mod.choose_agent(out, ["claude-code"]), selected)
+                self.assertIn("Up/Down", stream.getvalue())
+                self.assertIn("> Codex", stream.getvalue())
+                self.assertNotIn("Choose 1-4", stream.getvalue())
+
+    def test_posix_escape_does_not_swallow_enter(self):
+        for keys in ([b"\x1b", b"\r"], [b"\x1b", b"[", b"\n"]):
+            with self.subTest(keys=keys):
+                with mock.patch.object(os, "read", side_effect=keys), \
+                        mock.patch("select.select", return_value=([0], [], [])):
+                    self.assertEqual(setup_mod._posix_key(0, lambda: b"\x04"), "enter")
+
+    def test_posix_key_distinguishes_configured_and_disabled_eof(self):
+        with mock.patch.object(os, "read", side_effect=[b"\x07", b"\x04", b""]):
+            self.assertEqual(setup_mod._posix_key(0, lambda: b"\x07"), "eof")
+            self.assertEqual(setup_mod._posix_key(0, lambda: None), "")
+            self.assertEqual(setup_mod._posix_key(0, lambda: None), "eof")
+
+    def test_terminal_chooser_falls_back_when_key_input_is_unavailable(self):
+        stream = _Stream()
+        stream.isatty = lambda: True
+        stdin = _Stream("3\n")
+        stdin.isatty = lambda: True
+        out = setup_mod._Out(stream, False, False)
+        with (
+            mock.patch.object(sys, "stdin", stdin),
+            mock.patch.dict(os.environ, {"TERM": "xterm"}),
+            contextlib.redirect_stdout(stream),
+            mock.patch.object(
+                setup_mod, "_terminal_keys", side_effect=OSError,
+            ),
+        ):
+            self.assertEqual(setup_mod.choose_agent(out, ["claude-code"]), "opencode")
+        self.assertIn("3. OpenCode", stream.getvalue())
+
+    def test_windows_console_keys(self):
+        keys = iter(["\x00", "H", "\xe0", "P", "\xe0", "K", "\r"])
+        self.assertEqual([setup_mod._windows_key(keys.__next__) for _ in range(4)],
+                         ["up", "down", "", "enter"])
 
     def test_outside_a_git_repo_it_refuses(self):
         outside = Path(tempfile.mkdtemp(prefix="rh-test-nogit-")).resolve()
