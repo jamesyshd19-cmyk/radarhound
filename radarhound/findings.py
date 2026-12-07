@@ -250,6 +250,7 @@ def base_line_counter(repo, base_sha):
     from . import gitutil
 
     cache = {}
+    texts = {}
 
     def count(path):
         if not base_sha or not path:
@@ -269,10 +270,19 @@ def base_line_counter(repo, base_sha):
                     # or Unicode separators inside a line.
                     cache[path] = text.count("\n") + (
                         1 if text and not text.endswith("\n") else 0)
+                    texts[path] = {line.strip() for line in text.split("\n")
+                                   if line.strip()}
             except Exception:
                 cache[path] = None
         return cache[path]
 
+    def lines(path):
+        """The stripped lines of ``path`` at the base, or None (#116)."""
+        if count(path) is None:
+            return None
+        return texts.get(path)
+
+    count.lines = lines
     return count
 
 
@@ -362,6 +372,12 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
                 continue
         if path in new_files:
             why = "the file is new in this change"
+        elif cited is not None and _absent_from_base(
+                finding, path, cited, added, base_lines):
+            # #116: the code the finding cites was not in the file before
+            # the change, whatever the diff's shape (a rewrite, a move, a
+            # mix of new and context lines): it cannot be older code.
+            why = "the code it cites is not in this file before the change"
         else:
             if cited is None or not all(number in added for number in cited):
                 continue
@@ -386,6 +402,30 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
         finding["origin_corrected"] = why
         corrected += 1
     return corrected
+
+
+def _absent_from_base(finding, path, cited, added, base_lines):
+    """Whether the code a finding cites is new: most cited lines are
+    added, and none of the telling ones (12 characters or more) is a line
+    of the file before the change (#116). The verifier's ``base_cause``
+    still wins (#96). Needs ``base_lines.lines``; False without it."""
+    lines_of = getattr(base_lines, "lines", None)
+    if lines_of is None:
+        return False
+    base = _norm_path(finding.get("base_cause"))
+    if base and base != "none":
+        return False
+    numbers = list(cited)
+    new = [added[n].strip() for n in numbers if n in added]
+    if not new or len(new) * 2 <= len(numbers):
+        return False
+    telling = [text for text in new if len(text) >= 12]
+    if not telling:
+        return False
+    before = lines_of(path)
+    if before is None:
+        return False
+    return not any(text in before for text in telling)
 
 
 def capped_severity(finding):

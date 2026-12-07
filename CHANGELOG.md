@@ -29,6 +29,10 @@ change behaviour.
   a correct finding look doubtful. The note now appears only for a
   citation the reader can still see: in the body, the reason, or the
   finding's own location (#155).
+- A finding on code the change added was filed as pre-existing when the
+  diff rewrote or moved that code, so its own defect sat in the
+  pre-existing section. A finding whose cited code is not in the file
+  before the change is now marked as introduced (#116).
 
 ## [0.1.10] - 2026-12-06
 
