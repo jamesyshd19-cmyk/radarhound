@@ -86,6 +86,9 @@ def _windows_key(getwch):
         return {"H": "up", "P": "down"}.get(getwch(), "")
     if key == "\x03":
         raise KeyboardInterrupt
+    if key == "\x1a":
+        # Ctrl+Z is the console's EOF key: take the default, as on POSIX.
+        return "eof"
     return "enter" if key == "\r" else ""
 
 
@@ -108,6 +111,17 @@ def _posix_key(fd, get_eof_key):
 
 class _TerminalRestoreError(RuntimeError):
     pass
+
+
+class _KeyReader:
+    """Call to read one key. ``resumed`` turns true after a job-control stop."""
+
+    def __init__(self, read):
+        self._read = read
+        self.resumed = False
+
+    def __call__(self):
+        return self._read()
 
 
 def _restore_terminal(fd, previous):
@@ -136,7 +150,7 @@ def _terminal_keys(stream):
         mode = wintypes.DWORD()
         if not ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
             raise OSError("stdin is not a Windows console")
-        yield lambda: _windows_key(msvcrt.getwch)
+        yield _KeyReader(lambda: _windows_key(msvcrt.getwch))
         return
 
     # Python can only install signal handlers from the main thread.
@@ -151,6 +165,7 @@ def _terminal_keys(stream):
         previous = eof_key = None
         guarded = []
         restore_needed = False
+        reader = _KeyReader(lambda: _posix_key(fd, lambda: eof_key))
 
         def enter_cbreak(when):
             nonlocal previous, eof_key, restore_needed
@@ -191,6 +206,9 @@ def _terminal_keys(stream):
             # The default SIGTSTP action returns here after SIGCONT (or if
             # job control discards the stop for an orphaned process group).
             signal.signal(signum, handle_signal)
+            # The shell may have written below the list while this job was
+            # stopped, so the chooser must not redraw over it in place.
+            reader.resumed = True
             if resume_cbreak:
                 enter_cbreak(termios.TCSANOW)
 
@@ -202,7 +220,7 @@ def _terminal_keys(stream):
                     signal.signal(signum, handle_signal)
             try:
                 enter_cbreak(termios.TCSAFLUSH)
-                yield lambda: _posix_key(fd, lambda: eof_key)
+                yield reader
             finally:
                 restore()
         finally:
@@ -212,19 +230,51 @@ def _terminal_keys(stream):
         raise OSError("could not use terminal input mode") from exc
 
 
+def _choice_rows(choices, index, width, colour):
+    """The chooser's rows, ``>`` on the highlighted one, each under ``width``."""
+    rows = []
+    for row, (label, state) in enumerate(choices):
+        marker = ">" if row == index else " "
+        text = "  %s %-18s %s" % (marker, label, state)
+        if len(text) > width:
+            # A wrapped row would break the count of rows to move up.
+            rows.append(text[:width])
+        else:
+            rows.append("  %s %-18s %s" % (marker, label, banner.dim(state, colour)))
+    return rows
+
+
 def _arrow_choice(out, choices, default_index):
+    """Choose from the whole list with Up/Down, redrawn in place.
+
+    Returns a key from AGENT_KEYS, or None when key input is unavailable.
+    """
+    # The redraw moves the cursor with ANSI escapes.
+    if not banner._enable_windows_vt(out.stream):
+        return None
     index = default_index
     try:
         with _terminal_keys(sys.stdin) as read_key:
             out.line("  Use Up/Down to choose and Enter to select.")
-            width = max(1, shutil.get_terminal_size((80, 24)).columns - 1)
-            previous_length = 0
+            drawn = 0  # rows of the list above the cursor
+            at_line_start = True
             try:
                 while True:
-                    line = ("  > %s %s" % choices[index])[:width]
-                    out.stream.write("\r" + line.ljust(previous_length))
+                    if getattr(read_key, "resumed", False):
+                        # Draw a fresh list below whatever the shell printed.
+                        read_key.resumed = False
+                        drawn = 0
+                    width = max(1, shutil.get_terminal_size((80, 24)).columns - 1)
+                    rows = _choice_rows(choices, index, width, out.colour)
+                    # Up to the first row, then rewrite each row whole; every
+                    # row ends with a newline, so the cursor ends below the list.
+                    frame = ("\x1b[%dA" % drawn if drawn else "") + "".join(
+                        "\r\x1b[2K%s\n" % row for row in rows)
+                    at_line_start = False
+                    out.stream.write(frame)
                     out.stream.flush()
-                    previous_length = len(line)
+                    at_line_start = True
+                    drawn = len(rows)
                     key = read_key()
                     if key == "enter":
                         return AGENT_KEYS[index]
@@ -235,7 +285,8 @@ def _arrow_choice(out, choices, default_index):
                     elif key == "down":
                         index = (index + 1) % len(choices)
             finally:
-                out.line()
+                if not at_line_start:
+                    out.line()
     except (OSError, ImportError, ValueError):
         return None
 
