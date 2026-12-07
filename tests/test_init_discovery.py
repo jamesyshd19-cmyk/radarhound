@@ -475,7 +475,9 @@ class ProfileB9aTest(unittest.TestCase):
 
         def _write_text(self, data="", *args, **kwargs):
             if str(self).endswith("project.md"):
-                raise OSError("disk full: %s%sx" % (home, chr(92)))
+                # A real OSError: str() repr-quotes the file name, which
+                # doubles each backslash on Windows.
+                raise OSError(28, "disk full", home + chr(92) + "x")
             return real_write_text(self, data, *args, **kwargs)
 
         with mock.patch.object(Path, "write_text", _write_text):
@@ -484,7 +486,7 @@ class ProfileB9aTest(unittest.TestCase):
         self.assertTrue(
             error.startswith("profile: cannot write project.md"))
         # #154: the home folder is written as ~.
-        self.assertIn("disk full: ~", error)
+        self.assertIn("disk full: '~", error)
         self.assertNotIn(home, error)
         lines = (repo / ".radarhound" / "calls.jsonl").read_text(
             encoding="utf-8").splitlines()
@@ -1608,6 +1610,26 @@ class ProfileSnapshotFix6Test(unittest.TestCase):
         self.assertTrue(
             error.startswith("profile: skipped (cannot snapshot:"))
         self.assertFalse(stub.called)
+
+    def test_profile_snapshot_failure_masks_the_home_folder(self):
+        # #154 review: both "cannot snapshot" branches mask the home folder.
+        from radarhound import discover as discover_mod
+        from radarhound import snapshot as snapshot_mod
+
+        repo = _make_repo()
+        self.addCleanup(shutil.rmtree, str(repo), True)
+        home = str(Path.home())
+        failure = OSError(13, "Access is denied", home + chr(92) + "snap")
+        cfg = config_mod.default_config()
+        with mock.patch.object(snapshot_mod.Snapshot, "__enter__",
+                               side_effect=failure):
+            _text, _sugg, error = discover_mod.profile(
+                repo, {"stack": []}, cfg, FakeEngine(
+                    responses={"*": PROFILE_ANSWER}))
+        self.assertTrue(
+            error.startswith("profile: skipped (cannot snapshot:"), error)
+        self.assertNotIn(home, error)
+        self.assertIn("~", error)
 
 
 def _fix6_answers():
