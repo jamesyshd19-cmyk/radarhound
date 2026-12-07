@@ -1463,6 +1463,35 @@ def _drop_history_findings(findings, cfg):
     return kept, dropped
 
 
+def _fetch_args(root, remote, branch):
+    """The ``git fetch`` arguments for one branch of ``remote``, or None
+    when ``branch`` is not a branch name git accepts.
+
+    The branch goes in a full refspec after ``--``, so a name such as
+    ``--upload-pack=...`` from ``--head``, ``--base`` or a config file is
+    never read as an option, and the remote-tracking ref is updated even
+    in a clone whose fetch refspec leaves the branch out (#167 review).
+    """
+    from . import gitutil
+
+    remote, branch = str(remote or ""), str(branch or "")
+    if not remote or not branch or remote.startswith("-"):
+        return None
+    try:
+        gitutil.run(["check-ref-format", "refs/heads/" + branch],
+                    cwd=str(root))
+    except gitutil.GitError:
+        return None
+    return ["fetch", "-q", "--", remote,
+            "+refs/heads/%s:refs/remotes/%s/%s" % (branch, remote, branch)]
+
+
+def _no_branch_exit(ref):
+    print("radarhound: %s does not name a branch git can fetch; pass "
+          "--no-fetch to review the local copy" % ref, file=sys.stderr)
+    raise SystemExit(2)
+
+
 def _ensure_base_fresh(root, base, no_fetch):
     """Fetch the base first (B11).
 
@@ -1491,10 +1520,11 @@ def _ensure_base_fresh(root, base, no_fetch):
     if "/" in base:
         maybe_remote, maybe_branch = base.split("/", 1)
         if maybe_remote in remotes:
+            args = _fetch_args(root, maybe_remote, maybe_branch)
+            if args is None:
+                _no_branch_exit(base)
             try:
-                gitutil.run(
-                    ["fetch", "-q", maybe_remote, maybe_branch],
-                    cwd=str(root))
+                gitutil.run(args, cwd=str(root))
             except gitutil.GitError as exc:
                 first = (exc.stderr or "").strip().splitlines()
                 if first and first[0].strip():
@@ -1523,9 +1553,11 @@ def _ensure_base_fresh(root, base, no_fetch):
         return
     up_remote, up_branch = upstream.split("/", 1)
     if up_remote in remotes:
+        args = _fetch_args(root, up_remote, up_branch)
+        if args is None:
+            _no_branch_exit(upstream)
         try:
-            gitutil.run(
-                ["fetch", "-q", up_remote, up_branch], cwd=str(root))
+            gitutil.run(args, cwd=str(root))
         except gitutil.GitError as exc:
             first = (exc.stderr or "").strip().splitlines()
             if first and first[0].strip():
@@ -1583,8 +1615,11 @@ def _ensure_head_fresh(root, head):
     remote, branch = head.split("/", 1)
     if remote not in remotes or not branch:
         return False
+    args = _fetch_args(root, remote, branch)
+    if args is None:
+        _no_branch_exit(head)
     try:
-        gitutil.run(["fetch", "-q", remote, branch], cwd=str(root))
+        gitutil.run(args, cwd=str(root))
     except gitutil.GitError as exc:
         first = (exc.stderr or "").strip().splitlines()
         if first and first[0].strip():
@@ -1646,8 +1681,11 @@ def _refuse_if_behind_other_remote(root, base, remote, branch, remotes):
                          "refs/remotes/%s^{commit}" % ref], cwd=str(root))
         except gitutil.GitError:
             continue
+        args = _fetch_args(root, other, branch)
+        if args is None:
+            continue
         try:
-            gitutil.run(["fetch", "-q", other, branch], cwd=str(root),
+            gitutil.run(args, cwd=str(root),
                         env={"GIT_TERMINAL_PROMPT": "0"}, timeout=60)
         except gitutil.GitError:
             continue

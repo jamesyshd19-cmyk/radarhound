@@ -13,6 +13,12 @@ change behaviour.
   old head, or none, and report a clean, empty review. The head is now
   fetched like the base, and a fetched head with no commits beyond the
   base stops with exit 2 and says so (#161).
+- A `--base`, `--head` or `target_branch` whose branch part began with
+  `-` reached `git fetch` as an option, and `--upload-pack=...` could run
+  a command. Every fetch now passes the branch as a full refspec after
+  `--` and refuses a name git does not accept as a branch. The fetched
+  branch's remote-tracking ref is now updated even when the clone's fetch
+  refspec leaves that branch out (#161).
 
 ## [0.1.11] - 2026-12-07
 
