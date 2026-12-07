@@ -79,13 +79,16 @@ class FlagTest(unittest.TestCase):
                       output_mod.bad_cites_line(finding))
 
     def test_bare_name_evidence_means_the_findings_own_file(self):
+        # lib.py is the only file of that name, so it is checked too (#150).
         finding = _finding(evidence=["app.py:30", "app.py:3", "lib.py:30"])
         findings_mod.flag_bad_citations([finding], self.tmp)
-        self.assertEqual(finding["evidence"], ["app.py:3", "lib.py:30"])
-        self.assertEqual(finding["evidence_dropped"], ["app.py:30"])
+        self.assertEqual(finding["evidence"], ["app.py:3"])
+        self.assertEqual(finding["evidence_dropped"],
+                         ["app.py:30", "lib.py:30"])
         # A second pass keeps what the first one removed.
         findings_mod.flag_bad_citations([finding], self.tmp)
-        self.assertEqual(finding["evidence_dropped"], ["app.py:30"])
+        self.assertEqual(finding["evidence_dropped"],
+                         ["app.py:30", "lib.py:30"])
 
     def test_body_range_and_location(self):
         finding = _finding(
@@ -140,6 +143,20 @@ class FlagTest(unittest.TestCase):
         findings_mod.flag_bad_citations([finding], self.tmp)
         self.assertEqual(finding["bad_cites"],
                          ["src/app.py:30 (the file has 10 lines)"])
+
+    def test_a_bare_name_one_file_has_is_that_file(self):
+        # #150: "other.py:442" in a body, where only src/other.py has that
+        # name, was skipped because it is not the finding's own file.
+        (self.tmp / "src" / "other.py").write_text(
+            "one" + chr(10) + "two" + chr(10), encoding="utf-8")
+        finding = _finding(body="other.py:442 marks it failed.",
+                           evidence=["other.py:500", "src/lib.py:1"])
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["bad_cites"],
+                         ["src/other.py:500 (the file has 2 lines)",
+                          "src/other.py:442 (the file has 2 lines)"])
+        self.assertEqual(finding["evidence"], ["src/lib.py:1"])
+        self.assertEqual(finding["evidence_dropped"], ["other.py:500"])
 
     def test_trigger_is_not_read(self):
         finding = _finding(trigger="A finding cites src/lib.py:900.")

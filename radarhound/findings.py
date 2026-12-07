@@ -636,8 +636,9 @@ def flag_bad_citations(findings, snapshot_dir):
     file in the reviewed tree, as ``"path:N (the file has M lines)"``
     (#59). The trigger is not read: its scenarios are often made up. A
     path that is not a regular file inside the tree (``..``, a symlink, a
-    URL) is left alone, and so is a bare file name unless it is the
-    finding's own file. Returns the number of findings flagged."""
+    URL) is left alone. A bare file name is the finding's own file, or
+    the one file of that name in the tree (#150); a name two files share
+    is left alone. Returns the number of findings flagged."""
     counts = {}
     try:
         root = os.path.realpath(str(snapshot_dir))
@@ -661,6 +662,26 @@ def flag_bad_citations(findings, snapshot_dir):
             except (OSError, ValueError):
                 counts[path] = None
         return counts[path]
+
+    by_name = {}
+    walked = []
+
+    def resolve_bare(name, own_file):
+        """A bare ``name``: the finding's own file, else the only file of
+        that name in the tree, else None (#150)."""
+        if name == own_file.rsplit("/", 1)[-1]:
+            return own_file
+        if not walked:
+            walked.append(True)
+            for top, dirs, names in os.walk(root):
+                dirs[:] = [x for x in dirs if x != ".git"
+                           and not os.path.islink(os.path.join(top, x))]
+                rel = os.path.relpath(top, root).replace(os.sep, "/")
+                for entry in names:
+                    by_name.setdefault(entry, []).append(
+                        entry if rel == "." else "%s/%s" % (rel, entry))
+        found = by_name.get(name) or []
+        return found[0] if len(found) == 1 else None
 
     flagged = 0
     for finding in findings or []:
@@ -688,11 +709,9 @@ def flag_bad_citations(findings, snapshot_dir):
             for match in _CITE_RE.finditer(text):
                 path = _cite_path(match.group(1))
                 if "/" not in path:
-                    # A bare name means the finding's own file or is
-                    # ambiguous; the root file of that name is a guess.
-                    if path != file_path.rsplit("/", 1)[-1]:
+                    path = resolve_bare(path, file_path)
+                    if path is None:
                         continue
-                    path = file_path
                 cites.append((path, int(match.group(2))))
                 if match.group(3):
                     cites.append((path, int(match.group(3))))
@@ -707,13 +726,14 @@ def flag_bad_citations(findings, snapshot_dir):
         if bad:
             finding["bad_cites"] = bad
             flagged += 1
-            _drop_bad_evidence(finding, file_path, line_count)
+            _drop_bad_evidence(finding, file_path, line_count,
+                               resolve_bare)
         else:
             finding.pop("bad_cites", None)
     return flagged
 
 
-def _drop_bad_evidence(finding, file_path, line_count):
+def _drop_bad_evidence(finding, file_path, line_count, resolve_bare=None):
     """Act on cites past the end of their file (#105): an Evidence entry
     that cites one is removed (listed in ``evidence_dropped``), and a
     finding whose own location is one becomes UNSURE. The warning line
@@ -731,9 +751,14 @@ def _drop_bad_evidence(finding, file_path, line_count):
             for match in _CITE_RE.finditer(str(item)):
                 path = _cite_path(match.group(1))
                 if "/" not in path:
-                    if path != file_path.rsplit("/", 1)[-1]:
+                    if resolve_bare is not None:
+                        path = resolve_bare(path, file_path)
+                    elif path == file_path.rsplit("/", 1)[-1]:
+                        path = file_path
+                    else:
+                        path = None
+                    if path is None:
                         continue
-                    path = file_path
                 numbers = [int(match.group(2))]
                 if match.group(3):
                     numbers.append(int(match.group(3)))

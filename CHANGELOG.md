@@ -17,6 +17,11 @@ change behaviour.
   error's path; it is now written `~`, however the path is spelled. A
   slash refresh whose `slash.json` names no folder no longer installs into
   the current directory; it says to run `rh slash install` (#146).
+- A `file:line` written with a bare file name (`other.py:442`) was not
+  checked unless it was the finding's own file, so a line past the end
+  of another file went unflagged. A bare name is now the one file of
+  that name in the tree; a name two files share is still left alone
+  (#150).
 
 ## [0.1.10] - 2026-12-06
 
