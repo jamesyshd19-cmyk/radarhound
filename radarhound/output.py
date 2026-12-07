@@ -11,6 +11,7 @@ grouped Critical/Major/Minor, then "Still open",
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 SEVERITY_ORDER = ("Critical", "Major", "Minor")
@@ -118,23 +119,39 @@ def bad_cites_line(finding):
     bad = finding.get("bad_cites") if isinstance(finding, dict) else None
     if not isinstance(bad, list) or not bad:
         return None
+    # #155: a bad cite that was only in Evidence, and is removed from it,
+    # no longer reaches the reader; saying so only casts doubt on a
+    # finding that may be right. Warn about the ones still in view: the
+    # body, the reason, or the finding's own location.
+    visible = " ".join(_one_line(finding.get(key) or "")
+                       for key in ("body", "why_call"))
+    try:
+        own = {int(finding.get(key) or 0) for key in ("line_start", "line_end")}
+    except (TypeError, ValueError):
+        own = set()
+    own_file = str(finding.get("file") or "").replace("\\", "/")
     shown = []
     for item in bad:
         cite, sep, rest = _one_line(item).rpartition(" (the file has ")
         if not sep:
             cite, rest = _one_line(item), ""
+        path, _colon, number = cite.rpartition(":")
+        name = path.rsplit("/", 1)[-1]
+        in_view = (
+            (name and number and re.search(
+                r"(?<![\w.-])%s:%s(?!\d)" % (re.escape(name),
+                                             re.escape(number)), visible))
+            or (path == own_file and number.isdigit()
+                and int(number) in own))
+        if not in_view:
+            continue
         shown.append("`%s`%s" % (cite.replace("`", ""),
                                  sep + rest if sep else ""))
-    dropped = finding.get("evidence_dropped")
-    removed = ""
-    if isinstance(dropped, list) and dropped:
-        names = ", ".join("`%s`" % _one_line(item).replace("`", "")
-                          for item in dropped)
-        removed = (" Removed from Evidence: %s." % names)
+    if not shown:
+        return None
     return ("Check the citation: %s %s past the end of the file, so the "
-            "line it means is elsewhere.%s" % (
-                ", ".join(shown), "is" if len(bad) == 1 else "are",
-                removed))
+            "line it means is elsewhere." % (
+                ", ".join(shown), "is" if len(shown) == 1 else "are"))
 
 
 def _verdict_label(finding):

@@ -24,6 +24,11 @@ change behaviour.
   (#150).
 - `rh init`'s "cannot snapshot" and "cannot write project.md" messages
   write the home folder as `~` too (#154).
+- A finding whose only bad citation was in Evidence, already removed,
+  still said "Check the citation: ... Removed from Evidence", which made
+  a correct finding look doubtful. The note now appears only for a
+  citation the reader can still see: in the body, the reason, or the
+  finding's own location (#155).
 
 ## [0.1.10] - 2026-12-06
 

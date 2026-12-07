@@ -59,10 +59,8 @@ class FlagTest(unittest.TestCase):
         self.assertEqual(finding["evidence_dropped"],
                          ["src/lib.py:769", "src/lib.py:2-40"])
         self.assertNotIn("unsure", finding)
-        line = output_mod.bad_cites_line(finding)
-        self.assertTrue(line.endswith("Removed from Evidence: "
-                                      "`src/lib.py:769`, `src/lib.py:2-40`."),
-                        line)
+        # #155: removed from Evidence and cited nowhere else: no note.
+        self.assertIsNone(output_mod.bad_cites_line(finding))
 
     def test_a_location_past_the_end_makes_the_finding_unsure(self):
         finding = _finding(line_start=808, line_end=845,
@@ -75,7 +73,8 @@ class FlagTest(unittest.TestCase):
                          "its own location, src/app.py:808, is past the end "
                          "of the file (10 lines)")
         self.assertEqual(finding["evidence"], [])
-        self.assertIn("Removed from Evidence: `src/app.py:808-845`.",
+        # The finding's own location is still past the end: say so.
+        self.assertIn("Check the citation: `src/app.py:808`",
                       output_mod.bad_cites_line(finding))
 
     def test_bare_name_evidence_means_the_findings_own_file(self):
@@ -186,42 +185,67 @@ class FlagTest(unittest.TestCase):
 
 class RenderTest(unittest.TestCase):
     BAD = ["src/lib.py:769 (the file has 3 lines)"]
+    BODY = "The reader at src/lib.py:769 trusts it; see app.py:40."
 
     def test_line_text(self):
         self.assertIsNone(output_mod.bad_cites_line(_finding()))
         self.assertEqual(
-            output_mod.bad_cites_line(_finding(bad_cites=self.BAD)),
+            output_mod.bad_cites_line(_finding(bad_cites=self.BAD,
+                                               body=self.BODY)),
             "Check the citation: `src/lib.py:769` (the file has 3 lines) is "
             "past the end of the file, so the line it means is elsewhere.")
         two = output_mod.bad_cites_line(
-            _finding(bad_cites=self.BAD + ["src/app.py:40 (x)"]))
+            _finding(bad_cites=self.BAD + ["src/app.py:40 (the file has 10 lines)"],
+                     body=self.BODY))
         self.assertIn(" are past the end", two)
 
     def test_report_carries_it_after_evidence(self):
         from tests.test_backlog_tracked import _payload
-        _payload_obj, md = _payload([_finding(bad_cites=self.BAD)])
+        _payload_obj, md = _payload([_finding(bad_cites=self.BAD,
+                                              body=self.BODY)])
         evidence = md.index("Evidence: src/app.py:3")
         check = md.index("Check the citation: `src/lib.py:769`")
         self.assertLess(evidence, check)
 
     def test_dunder_path_stays_literal(self):
         line = output_mod.bad_cites_line(_finding(
-            bad_cites=["radarhound/__init__.py:900 (the file has 3 lines)"]))
+            bad_cites=["radarhound/__init__.py:900 (the file has 3 lines)"],
+            body="See radarhound/__init__.py:900."))
         self.assertIn("`radarhound/__init__.py:900`", line)
 
     def test_path_with_parenthesis_stays_in_the_code_span(self):
         line = output_mod.bad_cites_line(_finding(
-            bad_cites=["docs/a (old).md:50 (the file has 3 lines)"]))
+            bad_cites=["docs/a (old).md:50 (the file has 3 lines)"],
+            why_call="Per docs/a (old).md:50."))
         self.assertIn("`docs/a (old).md:50` (the file has 3 lines)", line)
 
     def test_github_comment_carries_it(self):
-        payload = {"id": "r1", "findings": [_finding(bad_cites=self.BAD)]}
+        payload = {"id": "r1", "findings": [_finding(bad_cites=self.BAD,
+                                                     body=self.BODY)]}
         body = github_mod.comment_body(payload, "o/r", "a" * 40)
         self.assertIn("**Check the citation: `src/lib.py:769`", body)
 
     def test_gitlab_block_carries_it(self):
-        block = review_mod._finding_md_block(_finding(bad_cites=self.BAD))
+        block = review_mod._finding_md_block(_finding(bad_cites=self.BAD,
+                                                      body=self.BODY))
         self.assertIn("Check the citation: `src/lib.py:769`", block)
+
+
+    def test_a_cite_only_in_dropped_evidence_is_not_shown(self):
+        # #155: the note sent readers of a correct finding to a line that
+        # does not exist, after the cite was already gone from Evidence.
+        self.assertIsNone(output_mod.bad_cites_line(_finding(
+            bad_cites=self.BAD, evidence=["src/app.py:3"],
+            evidence_dropped=["src/lib.py:769"])))
+        line = output_mod.bad_cites_line(_finding(
+            bad_cites=self.BAD + ["src/app.py:90 (the file has 10 lines)"],
+            body="It is set at app.py:90.",
+            evidence_dropped=["src/lib.py:769"]))
+        self.assertEqual(
+            line, "Check the citation: `src/app.py:90` (the file has 10 "
+                  "lines) is past the end of the file, so the line it means "
+                  "is elsewhere.")
+        self.assertNotIn("lib.py", line)
 
 
 if __name__ == "__main__":
