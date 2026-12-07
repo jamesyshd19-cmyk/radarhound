@@ -2255,7 +2255,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
     # #148: repo paths cited on a changed doc's added lines that do not
     # exist at head, for every doc, prose or decision; no model call.
     from . import docrefs as docrefs_mod
-    doc_missing_refs = docrefs_mod.find(
+    doc_missing_refs, doc_missing_total = docrefs_mod.find(
         root, scope.head_sha,
         [item.path for item in scope.files
          if router_mod.is_docs_file(item.path, cfg)],
@@ -2331,6 +2331,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         )
         if doc_missing_refs:
             payload["doc_missing_refs"] = list(doc_missing_refs)
+            payload["doc_missing_refs_total"] = doc_missing_total
         _add_classifier_note(_early_engine_notes)
         if _early_engine_notes:
             payload["engine_notes"] = list(_early_engine_notes)
@@ -2705,6 +2706,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
     )
     if doc_missing_refs:
         payload["doc_missing_refs"] = list(doc_missing_refs)
+        payload["doc_missing_refs_total"] = doc_missing_total
     if _effective_hunt_mode == "questions":
         # The engines whose ask calls succeeded, from the call log: a
         # failed ask call is retried on the next hunt engine, so the
