@@ -345,14 +345,26 @@ class SlashTest(unittest.TestCase):
     def test_a_refresh_refuses_a_blank_stored_dir(self):
         # #146: a blank dir in slash.json installed into the cwd.
         _write_config(self.shadow, 'report_mode = "hound"\n')
+        marker = self.shadow / ".radarhound" / "slash.json"
+        for data in ({"dir": " ", "prefix": "rh"}, {"dir": ""},
+                     {"prefix": "rh"}, {"dir": None}, ["not", "an object"]):
+            with self.subTest(data=data):
+                marker.write_text(json.dumps(data), encoding="utf-8")
+                with _chdir(self.shadow):
+                    with self.assertRaises(ValueError) as raised:
+                        slash_mod.refresh(self.shadow)
+                self.assertIn("names no folder; run rh slash install",
+                              str(raised.exception))
+                self.assertEqual(list(self.shadow.glob("rh-*.md")), [])
+
+    def test_a_refresh_with_a_blank_prefix_uses_rh(self):
+        _write_config(self.shadow, 'report_mode = "hound"\n')
         (self.shadow / ".radarhound" / "slash.json").write_text(
-            json.dumps({"dir": " ", "prefix": "rh"}), encoding="utf-8")
+            json.dumps({"dir": str(self.cmds), "prefix": " "}),
+            encoding="utf-8")
         with _chdir(self.shadow):
-            with self.assertRaises(ValueError) as raised:
-                slash_mod.refresh(self.shadow)
-        self.assertIn("names no folder; run rh slash install",
-                      str(raised.exception))
-        self.assertEqual(list(self.shadow.glob("rh-*.md")), [])
+            slash_mod.refresh(self.shadow)
+        self.assertTrue((self.cmds / "rh-review.md").is_file())
 
     def test_an_empty_dir_is_refused(self):
         with _chdir(self.shadow):

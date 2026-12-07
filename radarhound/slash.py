@@ -363,6 +363,8 @@ def refresh(root):
     if not marker.exists():
         return {"written": [], "skipped": [], "refreshed": False}
     data = json.loads(marker.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        data = {}
     stored = data.get("dir")
     if not isinstance(stored, str) or not stored.strip():
         # #146: a blank folder would install into the current directory.
@@ -383,7 +385,9 @@ def refresh(root):
         return {"written": [], "skipped": [], "refreshed": False}
     # The package that runs now, not a stored path: a refresh after
     # switching to the installed release drops the source checkout.
-    summary = install(root, stored, prefix=data.get("prefix", "rh"),
-                      warn=False)
+    prefix = data.get("prefix")
+    if not isinstance(prefix, str) or not prefix.strip():
+        prefix = "rh"
+    summary = install(root, stored, prefix=prefix, warn=False)
     summary["refreshed"] = True
     return summary

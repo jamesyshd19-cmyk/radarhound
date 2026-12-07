@@ -479,20 +479,10 @@ def _split_answer(answer):
 
 
 def _mask_home(text):
-    """``text`` with the user's home folder written as ``~`` (#146), in
-    any of the spellings an error message uses: ``C:\\Users\\me``,
-    ``C:/Users/me`` or with doubled backslashes."""
-    try:
-        home = str(Path.home())
-    except Exception:
-        return text
-    if len(home) < 4:
-        return text
-    variants = {home, home.replace("\\", "/"), home.replace("\\", "\\\\"),
-                home.replace("/", "\\")}
-    for variant in sorted(variants, key=len, reverse=True):
-        text = re.sub(re.escape(variant), "~", text, flags=re.IGNORECASE)
-    return text
+    """The user's home folder as ``~`` (#146); see engines.mask_home."""
+    from .engines import mask_home
+
+    return mask_home(text)
 
 
 def _mask_profile_tail_line(line):

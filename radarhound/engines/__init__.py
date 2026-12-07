@@ -25,19 +25,43 @@ class EngineResult:
     usage: dict | None = None
 
 
+def mask_home(text):
+    """``text`` with the user's home folder written as ``~`` (#146), in
+    any spelling an error message uses (backslashes, forward slashes,
+    doubled backslashes, any case), and only as a whole path part: a
+    sibling folder whose name starts with the user's name is left alone."""
+    import re
+    from pathlib import Path
+
+    text = str(text)
+    try:
+        home = str(Path.home())
+    except Exception:
+        return text
+    if len(home) < 4:
+        return text
+    back, fwd = chr(92), "/"
+    variants = {home, home.replace(back, fwd), home.replace(back, back * 2),
+                home.replace(fwd, back)}
+    for variant in sorted(variants, key=len, reverse=True):
+        text = re.sub(re.escape(variant) + r"(?![\w.-])", "~", text,
+                      flags=re.IGNORECASE)
+    return text
+
+
 def _scrub(line):
     """Mask what must not leave the machine in a posted comment: keys and
     tokens, the user's home folder, and @mentions; and keep Markdown out."""
     import re
 
-    text = str(line)
+    text = mask_home(str(line))
     # sk-..., ghp_..., glpat-..., xoxb-..., "Bearer x", key=..., token: ...
     text = re.sub(r"(?i)\b(bearer|token|api[_-]?key|key|secret|password)"
                   r"(\s*[:=]\s*|\s+)\S+", r"\1\2***", text)
     text = re.sub(r"\b(sk|pk|rk|ghp|gho|ghs|ghu|glpat|xox[abpr])[-_]"
                   r"[A-Za-z0-9_\-]{6,}", r"\1-***", text)
     text = re.sub(r"\b[A-Za-z0-9_\-+/]{32,}={0,2}", "***", text)
-    text = re.sub(r"(?i)(?:\b[A-Z]:)?[\\/](?:Users|home)[\\/][^\\/\s]+",
+    text = re.sub(r"(?i)(?:\b[A-Z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/\s]+",
                   "~", text)
     text = re.sub(r"(^|\s)@(?=\w)", r"\1@​", text)
     # The line lands in Markdown (report, PR comment) next to the note's
