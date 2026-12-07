@@ -1563,6 +1563,67 @@ def _ensure_base_fresh(root, base, no_fetch):
             root, base, up_remote, up_branch, remotes)
 
 
+def _ensure_head_fresh(root, head):
+    """Fetch ``--head`` when it is ``<remote>/<branch>`` (#161).
+
+    Without this the review read the local copy of the remote branch,
+    which can predate the push it was asked to review. A local branch
+    or a commit id is the user's own and is not fetched. Returns True
+    when the head was fetched.
+    """
+    from . import gitutil
+
+    if head is None or "/" not in str(head):
+        return False
+    head = str(head)
+    try:
+        remotes = gitutil.run(["remote"], cwd=str(root)).split()
+    except gitutil.GitError:
+        return False
+    remote, branch = head.split("/", 1)
+    if remote not in remotes or not branch:
+        return False
+    try:
+        gitutil.run(["fetch", "-q", remote, branch], cwd=str(root))
+    except gitutil.GitError as exc:
+        first = (exc.stderr or "").strip().splitlines()
+        if first and first[0].strip():
+            detail = first[0].strip()
+        elif str(exc).strip():
+            detail = str(exc).strip().splitlines()[0]
+        else:
+            detail = "fetch failed"
+        print(
+            "radarhound: could not fetch %s (%s); pass "
+            "--no-fetch to review the local copy" % (head, detail),
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return True
+
+
+def _refuse_empty_head(root, base, head):
+    """Exit 2 when a fetched remote ``--head`` has no commits beyond the
+    base (#161): an empty, clean report for a pushed branch reads as
+    "reviewed, no problems" when nothing was looked at. A local head
+    equal to the base is the user's to review."""
+    from . import gitutil
+
+    if head is None or base is None:
+        return
+    try:
+        gitutil.run(["merge-base", "--is-ancestor", str(head), str(base)],
+                    cwd=str(root))
+    except gitutil.GitError:
+        return
+    print(
+        "radarhound: %s has no commits that are not in %s; nothing to "
+        "review (was the branch pushed and fetched?)" % (head, base),
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
 def _refuse_if_behind_other_remote(root, base, remote, branch, remotes):
     """Exit 2 when ``base`` is behind ``branch`` on another remote.
 
@@ -2062,6 +2123,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             else config_mod.load(root).target_branch)
         if not no_fetch:
             _ensure_base_fresh(root, _base_for_fetch, False)
+            if _ensure_head_fresh(root, head):
+                _refuse_empty_head(root, _base_for_fetch, head)
         head_ref = head if head is not None else "HEAD"
         if branch is not None:
             _key = branch

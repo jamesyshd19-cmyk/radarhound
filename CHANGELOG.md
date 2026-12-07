@@ -6,6 +6,14 @@ change behaviour.
 
 ## [Unreleased]
 
+### Fixed
+
+- `rh review --head <remote>/<branch>` read the local copy of that branch
+  without fetching it, so a review run right after a push could check an
+  old head, or none, and report a clean, empty review. The head is now
+  fetched like the base, and a fetched head with no commits beyond the
+  base stops with exit 2 and says so (#161).
+
 ## [0.1.11] - 2026-12-07
 
 ### Fixed
