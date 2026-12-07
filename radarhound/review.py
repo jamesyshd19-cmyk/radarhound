@@ -2252,6 +2252,14 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         )
         diff_text_by_file[item.path] = text
     chunks = chunking_mod.make_chunks(scope, diff_text_by_file, cfg, doc_verdicts)
+    # #148: repo paths cited on a changed doc's added lines that do not
+    # exist at head, for every doc, prose or decision; no model call.
+    from . import docrefs as docrefs_mod
+    doc_missing_refs = docrefs_mod.find(
+        root, scope.head_sha,
+        [item.path for item in scope.files
+         if router_mod.is_docs_file(item.path, cfg)],
+        diff_text_by_file)
 
     verdict = "review" if decision.review else "skip"
     if dry_run:
@@ -2321,6 +2329,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             mode_hidden=[],
             **_budget_payload_kwargs(cfg),
         )
+        if doc_missing_refs:
+            payload["doc_missing_refs"] = list(doc_missing_refs)
         _add_classifier_note(_early_engine_notes)
         if _early_engine_notes:
             payload["engine_notes"] = list(_early_engine_notes)
@@ -2693,6 +2703,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         mode_hidden=hidden_findings,
         **_budget_payload_kwargs(cfg),
     )
+    if doc_missing_refs:
+        payload["doc_missing_refs"] = list(doc_missing_refs)
     if _effective_hunt_mode == "questions":
         # The engines whose ask calls succeeded, from the call log: a
         # failed ask call is retried on the next hunt engine, so the
@@ -2805,6 +2817,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         "failed_calls": failed_calls,
         "context": review_context,
         "doc_verdicts": doc_verdicts,
+        "doc_missing_refs": doc_missing_refs,
         "status": status,
         "hunt_failures": hunt_failures,
         "verify_failures": verify_failures,

@@ -6,6 +6,14 @@ change behaviour.
 
 ## [Unreleased]
 
+### Fixed
+
+- A changed document read as prose was left out of the review without a
+  word, even one listing hundreds of repository paths. The `Reason:` line
+  now names the prose documents it did not review, and a new report
+  section lists paths cited on a changed document's added lines that do
+  not exist at head, for every document, without a model call (#148).
+
 ## [0.1.10] - 2026-12-06
 
 ### Fixed

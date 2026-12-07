@@ -1400,6 +1400,19 @@ def render_markdown(payload, chunks, scope):
     else:
         lines.append("(none)")
     lines.append("")
+    _missing_refs = [entry for entry in (payload.get("doc_missing_refs") or [])
+                     if isinstance(entry, dict)]
+    if _missing_refs:
+        # #148: model-free; shown only when a changed doc cites a path
+        # that is not in the head commit.
+        lines.append("## Paths cited in changed docs that do not exist")
+        lines.append("")
+        for entry in _missing_refs:
+            lines.append("- %s:%s cites `%s`" % (
+                _one_line(entry.get("doc", "")),
+                _one_line(entry.get("line", "")),
+                _one_line(entry.get("ref", "")).replace("`", "'")))
+        lines.append("")
     lines.append("## Tracked in the backlog")
     lines.append("")
     _tracked = list(payload.get("tracked") or [])
