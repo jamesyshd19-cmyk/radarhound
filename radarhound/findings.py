@@ -678,6 +678,9 @@ def flag_bad_citations(findings, snapshot_dir):
                            and not os.path.islink(os.path.join(top, x))]
                 rel = os.path.relpath(top, root).replace(os.sep, "/")
                 for entry in names:
+                    # A symlink is not a second file of that name.
+                    if os.path.islink(os.path.join(top, entry)):
+                        continue
                     by_name.setdefault(entry, []).append(
                         entry if rel == "." else "%s/%s" % (rel, entry))
         found = by_name.get(name) or []
@@ -733,7 +736,7 @@ def flag_bad_citations(findings, snapshot_dir):
     return flagged
 
 
-def _drop_bad_evidence(finding, file_path, line_count, resolve_bare=None):
+def _drop_bad_evidence(finding, file_path, line_count, resolve_bare):
     """Act on cites past the end of their file (#105): an Evidence entry
     that cites one is removed (listed in ``evidence_dropped``), and a
     finding whose own location is one becomes UNSURE. The warning line
@@ -751,12 +754,7 @@ def _drop_bad_evidence(finding, file_path, line_count, resolve_bare=None):
             for match in _CITE_RE.finditer(str(item)):
                 path = _cite_path(match.group(1))
                 if "/" not in path:
-                    if resolve_bare is not None:
-                        path = resolve_bare(path, file_path)
-                    elif path == file_path.rsplit("/", 1)[-1]:
-                        path = file_path
-                    else:
-                        path = None
+                    path = resolve_bare(path, file_path)
                     if path is None:
                         continue
                 numbers = [int(match.group(2))]

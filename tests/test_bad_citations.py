@@ -158,6 +158,21 @@ class FlagTest(unittest.TestCase):
         self.assertEqual(finding["evidence"], ["src/lib.py:1"])
         self.assertEqual(finding["evidence_dropped"], ["other.py:500"])
 
+    def test_a_symlink_does_not_make_a_name_ambiguous(self):
+        # #153 review: a symlink named like the one real file hid it.
+        import os
+        (self.tmp / "src" / "only.py").write_text("one" + chr(10),
+                                                  encoding="utf-8")
+        try:
+            os.symlink(str(self.tmp / "src" / "only.py"),
+                       str(self.tmp / "only.py"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not available")
+        finding = _finding(body="only.py:9 is past the end.")
+        findings_mod.flag_bad_citations([finding], self.tmp)
+        self.assertEqual(finding["bad_cites"],
+                         ["src/only.py:9 (the file has 1 lines)"])
+
     def test_trigger_is_not_read(self):
         finding = _finding(trigger="A finding cites src/lib.py:900.")
         findings_mod.flag_bad_citations([finding], self.tmp)
