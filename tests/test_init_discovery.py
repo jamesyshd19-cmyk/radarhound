@@ -1906,6 +1906,23 @@ class ProfileErrorTailFix6Test(unittest.TestCase):
             self.assertNotIn(spelled, text)
             self.assertIn("~", text)
 
+    def test_a_sibling_folder_is_not_masked(self):
+        # #152 review: home C:\Users\me turned C:\Users\meg\x into ~g\x.
+        from pathlib import Path as _P
+        from radarhound import engines as engines_mod
+
+        back = chr(92)
+        home = back.join(["C:", "Users", "me"])
+        with mock.patch.object(_P, "home", return_value=_P(home)):
+            self.assertEqual(engines_mod.mask_home(home + back + "x"),
+                             "~" + back + "x")
+            sibling = back.join(["C:", "Users", "meg", "x"])
+            self.assertEqual(engines_mod.mask_home(sibling), sibling)
+            doubled = (back * 2).join(["C:", "Users", "me", "x"])
+            self.assertEqual(engines_mod.mask_home(doubled), "~" + back * 2 + "x")
+            # The shared scrub for engine failures masks it too.
+            self.assertNotIn("Users", engines_mod._scrub(doubled))
+
     def test_timeout_raise_and_call_log_error(self):
         # #138: "timed out" and "could not run", like the review calls,
         # and the reason lands in calls.jsonl.

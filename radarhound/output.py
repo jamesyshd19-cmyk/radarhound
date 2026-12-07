@@ -1412,6 +1412,14 @@ def render_markdown(payload, chunks, scope):
                 _one_line(entry.get("doc", "")),
                 _one_line(entry.get("line", "")),
                 _one_line(entry.get("ref", "")).replace("`", "'")))
+        try:
+            _missing_more = (int(payload.get("doc_missing_refs_total") or 0)
+                             - len(_missing_refs))
+        except (TypeError, ValueError):
+            _missing_more = 0
+        if _missing_more > 0:
+            # #151 review: say the list stops, and how much is left out.
+            lines.append("- ... and %d more not shown" % _missing_more)
         lines.append("")
     lines.append("## Tracked in the backlog")
     lines.append("")
