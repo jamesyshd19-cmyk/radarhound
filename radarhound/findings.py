@@ -325,6 +325,18 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
                 new_files.add(str(item.path))
     added_by_file = {}
     corrected = 0
+    removed_by_file = {}
+
+    def _removed_elsewhere(path):
+        """Lines the change removed from files other than ``path``."""
+        if not removed_by_file:
+            for other, text in texts.items():
+                removed_by_file[str(other)] = _diff_line_texts(text, "-")
+        out = set()
+        for other, removed in removed_by_file.items():
+            if other != path:
+                out |= removed
+        return out
 
     def _cited(finding, path):
         """The cited line numbers, or None when they cannot be read."""
@@ -373,7 +385,8 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
         if path in new_files:
             why = "the file is new in this change"
         elif cited is not None and _absent_from_base(
-                finding, path, cited, added, base_lines):
+                finding, path, cited, added, base_lines,
+                _removed_elsewhere(path)):
             # #116: the code the finding cites was not in the file before
             # the change, whatever the diff's shape (a rewrite, a move, a
             # mix of new and context lines): it cannot be older code.
@@ -404,10 +417,12 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
     return corrected
 
 
-def _absent_from_base(finding, path, cited, added, base_lines):
+def _absent_from_base(finding, path, cited, added, base_lines,
+                     removed_elsewhere=frozenset()):
     """Whether the code a finding cites is new: most cited lines are
-    added, and none of the telling ones (12 characters or more) is a line
-    of the file before the change (#116). The verifier's ``base_cause``
+    added, none of the telling ones (12 characters or more) is a line of
+    the file before the change, and most were not removed from another
+    file (``removed_elsewhere``) (#116). The verifier's ``base_cause``
     still wins (#96). Needs ``base_lines.lines``; False without it."""
     lines_of = getattr(base_lines, "lines", None)
     if lines_of is None:
@@ -425,7 +440,12 @@ def _absent_from_base(finding, path, cited, added, base_lines):
     before = lines_of(path)
     if before is None:
         return False
-    return not any(text in before for text in telling)
+    if any(text in before for text in telling):
+        return False
+    # Code moved here from another file of the change is old code (#158
+    # review): most of its telling lines were removed elsewhere.
+    moved_in = sum(1 for text in telling if text in removed_elsewhere)
+    return moved_in * 2 <= len(telling)
 
 
 def capped_severity(finding):
