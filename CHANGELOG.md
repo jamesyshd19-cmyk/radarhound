@@ -13,6 +13,10 @@ change behaviour.
   now names the prose documents it did not review, and a new report
   section lists paths cited on a changed document's added lines that do
   not exist at head, for every document, without a model call (#148).
+- A profile failure in `rh init` could show the home folder in an
+  error's path; it is now written `~`, however the path is spelled. A
+  slash refresh whose `slash.json` names no folder no longer installs into
+  the current directory; it says to run `rh slash install` (#146).
 
 ## [0.1.10] - 2026-12-06
 

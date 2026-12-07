@@ -1892,6 +1892,20 @@ class ProfileErrorTailFix6Test(unittest.TestCase):
         self.assertEqual(error, "profile: engine failed (exit 1); run rh "
                                 "canary claude, then rh init --refresh")
 
+    def test_home_folder_is_masked_in_any_spelling(self):
+        # #146: an error that names the engine binary under the home
+        # folder showed the full path.
+        from pathlib import Path as _P
+        from radarhound import discover as discover_mod
+
+        home = str(_P.home())
+        for spelled in (home, home.replace("\\", "/"),
+                        home.replace("\\", "\\\\"), home.upper()):
+            text = discover_mod._mask_profile_tail_line(
+                "cannot run %s/bin/tool x" % spelled)
+            self.assertNotIn(spelled, text)
+            self.assertIn("~", text)
+
     def test_timeout_raise_and_call_log_error(self):
         # #138: "timed out" and "could not run", like the review calls,
         # and the reason lands in calls.jsonl.

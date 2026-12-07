@@ -342,6 +342,18 @@ class SlashTest(unittest.TestCase):
             (self.shadow / ".claude" / "commands" / "rh-review.md").is_file())
         self.assertFalse((sub / ".claude").exists())
 
+    def test_a_refresh_refuses_a_blank_stored_dir(self):
+        # #146: a blank dir in slash.json installed into the cwd.
+        _write_config(self.shadow, 'report_mode = "hound"\n')
+        (self.shadow / ".radarhound" / "slash.json").write_text(
+            json.dumps({"dir": " ", "prefix": "rh"}), encoding="utf-8")
+        with _chdir(self.shadow):
+            with self.assertRaises(ValueError) as raised:
+                slash_mod.refresh(self.shadow)
+        self.assertIn("names no folder; run rh slash install",
+                      str(raised.exception))
+        self.assertEqual(list(self.shadow.glob("rh-*.md")), [])
+
     def test_an_empty_dir_is_refused(self):
         with _chdir(self.shadow):
             code, _out, err = _run_cli(["slash", "install", "--dir", ""])
