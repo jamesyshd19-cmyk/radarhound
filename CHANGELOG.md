@@ -22,6 +22,8 @@ change behaviour.
   of another file went unflagged. A bare name is now the one file of
   that name in the tree; a name two files share is still left alone
   (#150).
+- `rh init`'s "cannot snapshot" and "cannot write project.md" messages
+  write the home folder as `~` too (#154).
 
 ## [0.1.10] - 2026-12-06
 

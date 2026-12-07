@@ -471,9 +471,11 @@ class ProfileB9aTest(unittest.TestCase):
         engine = FakeEngine(responses={"*": PROFILE_ANSWER})
         real_write_text = Path.write_text
 
+        home = str(Path.home())
+
         def _write_text(self, data="", *args, **kwargs):
             if str(self).endswith("project.md"):
-                raise OSError("disk full")
+                raise OSError("disk full: %s%sx" % (home, chr(92)))
             return real_write_text(self, data, *args, **kwargs)
 
         with mock.patch.object(Path, "write_text", _write_text):
@@ -481,6 +483,9 @@ class ProfileB9aTest(unittest.TestCase):
                 repo, {"stack": []}, cfg, engine)
         self.assertTrue(
             error.startswith("profile: cannot write project.md"))
+        # #154: the home folder is written as ~.
+        self.assertIn("disk full: ~", error)
+        self.assertNotIn(home, error)
         lines = (repo / ".radarhound" / "calls.jsonl").read_text(
             encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 1)
