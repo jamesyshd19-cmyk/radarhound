@@ -6,6 +6,8 @@ change behaviour.
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-07
+
 ### Fixed
 
 - A changed document read as prose was left out of the review without a
@@ -465,6 +467,7 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.11]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.7...v0.1.8
