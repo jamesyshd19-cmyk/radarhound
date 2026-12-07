@@ -476,6 +476,15 @@ def decide(scope, cfg, doc_verdicts=None):
                 len(code),
                 depth,
             )
+        if prose_items:
+            # #148: name the changed documents this review reads as prose
+            # and does not review, so the file count adds up.
+            names = sorted(item.path for item in prose_items)
+            shown = ", ".join(names[:3])
+            if len(names) > 3:
+                shown += " and %d more" % (len(names) - 3)
+            reason = "%s; not reviewed: %d prose document%s (%s)" % (
+                reason, len(names), "" if len(names) == 1 else "s", shown)
     else:
         reason = "skipped: %d code lines (%d docs files, %d test files)" % (
             code_lines,

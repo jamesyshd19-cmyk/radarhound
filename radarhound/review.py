@@ -1463,6 +1463,35 @@ def _drop_history_findings(findings, cfg):
     return kept, dropped
 
 
+def _fetch_args(root, remote, branch):
+    """The ``git fetch`` arguments for one branch of ``remote``, or None
+    when ``branch`` is not a branch name git accepts.
+
+    The branch goes in a full refspec after ``--``, so a name such as
+    ``--upload-pack=...`` from ``--head``, ``--base`` or a config file is
+    never read as an option, and the remote-tracking ref is updated even
+    in a clone whose fetch refspec leaves the branch out (#167 review).
+    """
+    from . import gitutil
+
+    remote, branch = str(remote or ""), str(branch or "")
+    if not remote or not branch or remote.startswith("-"):
+        return None
+    try:
+        gitutil.run(["check-ref-format", "refs/heads/" + branch],
+                    cwd=str(root))
+    except gitutil.GitError:
+        return None
+    return ["fetch", "-q", "--", remote,
+            "+refs/heads/%s:refs/remotes/%s/%s" % (branch, remote, branch)]
+
+
+def _no_branch_exit(ref):
+    print("radarhound: %s does not name a branch git can fetch; pass "
+          "--no-fetch to review the local copy" % ref, file=sys.stderr)
+    raise SystemExit(2)
+
+
 def _ensure_base_fresh(root, base, no_fetch):
     """Fetch the base first (B11).
 
@@ -1491,10 +1520,11 @@ def _ensure_base_fresh(root, base, no_fetch):
     if "/" in base:
         maybe_remote, maybe_branch = base.split("/", 1)
         if maybe_remote in remotes:
+            args = _fetch_args(root, maybe_remote, maybe_branch)
+            if args is None:
+                _no_branch_exit(base)
             try:
-                gitutil.run(
-                    ["fetch", "-q", maybe_remote, maybe_branch],
-                    cwd=str(root))
+                gitutil.run(args, cwd=str(root))
             except gitutil.GitError as exc:
                 first = (exc.stderr or "").strip().splitlines()
                 if first and first[0].strip():
@@ -1523,9 +1553,11 @@ def _ensure_base_fresh(root, base, no_fetch):
         return
     up_remote, up_branch = upstream.split("/", 1)
     if up_remote in remotes:
+        args = _fetch_args(root, up_remote, up_branch)
+        if args is None:
+            _no_branch_exit(upstream)
         try:
-            gitutil.run(
-                ["fetch", "-q", up_remote, up_branch], cwd=str(root))
+            gitutil.run(args, cwd=str(root))
         except gitutil.GitError as exc:
             first = (exc.stderr or "").strip().splitlines()
             if first and first[0].strip():
@@ -1563,6 +1595,70 @@ def _ensure_base_fresh(root, base, no_fetch):
             root, base, up_remote, up_branch, remotes)
 
 
+def _ensure_head_fresh(root, head):
+    """Fetch ``--head`` when it is ``<remote>/<branch>`` (#161).
+
+    Without this the review read the local copy of the remote branch,
+    which can predate the push it was asked to review. A local branch
+    or a commit id is the user's own and is not fetched. Returns True
+    when the head was fetched.
+    """
+    from . import gitutil
+
+    if head is None or "/" not in str(head):
+        return False
+    head = str(head)
+    try:
+        remotes = gitutil.run(["remote"], cwd=str(root)).split()
+    except gitutil.GitError:
+        return False
+    remote, branch = head.split("/", 1)
+    if remote not in remotes or not branch:
+        return False
+    args = _fetch_args(root, remote, branch)
+    if args is None:
+        _no_branch_exit(head)
+    try:
+        gitutil.run(args, cwd=str(root))
+    except gitutil.GitError as exc:
+        first = (exc.stderr or "").strip().splitlines()
+        if first and first[0].strip():
+            detail = first[0].strip()
+        elif str(exc).strip():
+            detail = str(exc).strip().splitlines()[0]
+        else:
+            detail = "fetch failed"
+        print(
+            "radarhound: could not fetch %s (%s); pass "
+            "--no-fetch to review the local copy" % (head, detail),
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return True
+
+
+def _refuse_empty_head(root, base, head):
+    """Exit 2 when a fetched remote ``--head`` has no commits beyond the
+    base (#161): an empty, clean report for a pushed branch reads as
+    "reviewed, no problems" when nothing was looked at. A local head
+    equal to the base is the user's to review."""
+    from . import gitutil
+
+    if head is None or base is None:
+        return
+    try:
+        gitutil.run(["merge-base", "--is-ancestor", str(head), str(base)],
+                    cwd=str(root))
+    except gitutil.GitError:
+        return
+    print(
+        "radarhound: %s has no commits that are not in %s; nothing to "
+        "review (was the branch pushed and fetched?)" % (head, base),
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
 def _refuse_if_behind_other_remote(root, base, remote, branch, remotes):
     """Exit 2 when ``base`` is behind ``branch`` on another remote.
 
@@ -1585,8 +1681,11 @@ def _refuse_if_behind_other_remote(root, base, remote, branch, remotes):
                          "refs/remotes/%s^{commit}" % ref], cwd=str(root))
         except gitutil.GitError:
             continue
+        args = _fetch_args(root, other, branch)
+        if args is None:
+            continue
         try:
-            gitutil.run(["fetch", "-q", other, branch], cwd=str(root),
+            gitutil.run(args, cwd=str(root),
                         env={"GIT_TERMINAL_PROMPT": "0"}, timeout=60)
         except gitutil.GitError:
             continue
@@ -2062,6 +2161,8 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             else config_mod.load(root).target_branch)
         if not no_fetch:
             _ensure_base_fresh(root, _base_for_fetch, False)
+            if _ensure_head_fresh(root, head):
+                _refuse_empty_head(root, _base_for_fetch, head)
         head_ref = head if head is not None else "HEAD"
         if branch is not None:
             _key = branch
@@ -2252,6 +2353,14 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         )
         diff_text_by_file[item.path] = text
     chunks = chunking_mod.make_chunks(scope, diff_text_by_file, cfg, doc_verdicts)
+    # #148: repo paths cited on a changed doc's added lines that do not
+    # exist at head, for every doc, prose or decision; no model call.
+    from . import docrefs as docrefs_mod
+    doc_missing_refs, doc_missing_total = docrefs_mod.find(
+        root, scope.head_sha,
+        [item.path for item in scope.files
+         if router_mod.is_docs_file(item.path, cfg)],
+        diff_text_by_file)
 
     verdict = "review" if decision.review else "skip"
     if dry_run:
@@ -2321,6 +2430,9 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
             mode_hidden=[],
             **_budget_payload_kwargs(cfg),
         )
+        if doc_missing_refs:
+            payload["doc_missing_refs"] = list(doc_missing_refs)
+            payload["doc_missing_refs_total"] = doc_missing_total
         _add_classifier_note(_early_engine_notes)
         if _early_engine_notes:
             payload["engine_notes"] = list(_early_engine_notes)
@@ -2693,6 +2805,9 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         mode_hidden=hidden_findings,
         **_budget_payload_kwargs(cfg),
     )
+    if doc_missing_refs:
+        payload["doc_missing_refs"] = list(doc_missing_refs)
+        payload["doc_missing_refs_total"] = doc_missing_total
     if _effective_hunt_mode == "questions":
         # The engines whose ask calls succeeded, from the call log: a
         # failed ask call is retried on the next hunt engine, so the
@@ -2805,6 +2920,7 @@ def _run_review_impl(repo=None, base=None, head=None, full=False,
         "failed_calls": failed_calls,
         "context": review_context,
         "doc_verdicts": doc_verdicts,
+        "doc_missing_refs": doc_missing_refs,
         "status": status,
         "hunt_failures": hunt_failures,
         "verify_failures": verify_failures,

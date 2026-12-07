@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from radarhound import findings as findings_mod
 from radarhound import output as output_mod
 
+NL = chr(10)
+
 DIFF = """diff --git a/a.py b/a.py
 --- a/a.py
 +++ b/a.py
@@ -98,6 +100,116 @@ class RewrittenLineTest(unittest.TestCase):
             [moved, inserted], scope, {"m.py": diff}), 1)
         self.assertEqual(moved["origin"], "pre-existing")
         self.assertEqual(inserted["origin"], "introduced")
+
+
+class AbsentFromBaseTest(unittest.TestCase):
+    """#116: code that is not in the file before the change cannot be
+    pre-existing, whatever the diff's shape."""
+
+    def _lines(self, mapping):
+        def count(path):
+            return len(mapping[path]) if path in mapping else None
+        count.lines = lambda path: (
+            {t.strip() for t in mapping[path] if t.strip()}
+            if path in mapping else None)
+        return count
+
+    DIFF = NL.join([
+        "@@ -1,4 +1,7 @@",
+        " def run(jobs):",
+        "-    for job in jobs:",
+        "+    for job in sorted(jobs, key=name_of):",
+        "+        if job.status == RUNNING:",
+        "+            stopped = job.stop()",
+        "+        shutil.rmtree(job.folder)",
+        "     return None",
+        ""])
+    BASE = ["def run(jobs):", "    for job in jobs:",
+            "        job.stop()", "    return None"]
+
+    def _scope(self):
+        return SimpleNamespace(files=[SimpleNamespace(path="c.py",
+                                                      status="M")])
+
+    def test_rewritten_new_code_is_introduced(self):
+        # Lines 2-5 follow a removed line (a rewrite), so the old rule
+        # left them alone; none of them is in the base file.
+        finding = {"file": "c.py", "line_start": 3, "line_end": 5,
+                   "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], self._scope(), {"c.py": self.DIFF},
+            base_lines=self._lines({"c.py": self.BASE})), 1)
+        self.assertEqual(finding["origin"], "introduced")
+        self.assertEqual(finding["origin_corrected"],
+                         "the code it cites is not in this file before "
+                         "the change")
+
+    def test_a_mix_with_one_context_line_still_counts(self):
+        finding = {"file": "c.py", "line_start": 4, "line_end": 6,
+                   "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], self._scope(), {"c.py": self.DIFF},
+            base_lines=self._lines({"c.py": self.BASE})), 1)
+
+    def test_code_that_was_there_before_keeps_the_verifier_word(self):
+        base = self.BASE + ["        if job.status == RUNNING:"]
+        finding = {"file": "c.py", "line_start": 3, "line_end": 3,
+                   "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], self._scope(), {"c.py": self.DIFF},
+            base_lines=self._lines({"c.py": base})), 0)
+        self.assertEqual(finding["origin"], "pre-existing")
+
+    def test_base_cause_and_no_base_text_keep_it(self):
+        named = {"file": "c.py", "line_start": 3, "line_end": 5,
+                 "origin": "pre-existing", "base_cause": "c.py:2"}
+        plain = {"file": "c.py", "line_start": 3, "line_end": 5,
+                 "origin": "pre-existing"}
+        counter = self._lines({"c.py": self.BASE})
+        self.assertEqual(findings_mod.correct_origins(
+            [named], self._scope(), {"c.py": self.DIFF},
+            base_lines=counter), 0)
+        self.assertEqual(named["origin"], "pre-existing")
+        # A counter without .lines (older callers) changes nothing.
+        self.assertEqual(findings_mod.correct_origins(
+            [plain], self._scope(), {"c.py": self.DIFF},
+            base_lines=lambda path: 4), 0)
+
+    def test_short_lines_alone_prove_nothing(self):
+        diff = NL.join(["@@ -1,2 +1,3 @@", " a()", "-b()", "+}", "+c()", ""])
+        finding = {"file": "c.py", "line_start": 2, "line_end": 3,
+                   "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], self._scope(), {"c.py": diff},
+            base_lines=self._lines({"c.py": ["a()", "b()"]})), 0)
+
+    def test_a_minority_of_added_lines_proves_nothing(self):
+        # Lines 5-7: one added line, two context lines.
+        finding = {"file": "c.py", "line_start": 5, "line_end": 7,
+                   "origin": "pre-existing"}
+        diff = self.DIFF.replace("     return None",
+                                 NL.join(["     return None", "     # end",
+                                          "     pass"]))
+        diff = diff.replace("@@ -1,4 +1,7 @@", "@@ -1,6 +1,9 @@")
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], self._scope(), {"c.py": diff},
+            base_lines=self._lines({"c.py": self.BASE})), 0)
+
+    def test_code_moved_from_another_changed_file_stays_pre_existing(self):
+        # #158 review: the helper left utils.py (modified) for c.py.
+        other = NL.join(["@@ -1,4 +1,1 @@", " import os",
+                         "-        if job.status == RUNNING:",
+                         "-            stopped = job.stop()",
+                         "-        shutil.rmtree(job.folder)", ""])
+        scope = SimpleNamespace(files=[
+            SimpleNamespace(path="c.py", status="M"),
+            SimpleNamespace(path="utils.py", status="M")])
+        finding = {"file": "c.py", "line_start": 3, "line_end": 5,
+                   "origin": "pre-existing"}
+        self.assertEqual(findings_mod.correct_origins(
+            [finding], scope, {"c.py": self.DIFF, "utils.py": other},
+            base_lines=self._lines({"c.py": self.BASE})), 0)
+        self.assertEqual(finding["origin"], "pre-existing")
 
 
 class ReviewFindingsTest(unittest.TestCase):
@@ -405,6 +517,10 @@ class BaseCauseTest(unittest.TestCase):
         self.assertIsNone(count("missing.py"))
         # A folder lists its entries under "git show"; it has no lines.
         self.assertIsNone(count("docs.v1"))
+        # #116: the stripped lines of the base file, None where no count.
+        self.assertEqual(count.lines("a.py"), {"1", "2", "3"})
+        self.assertIsNone(count.lines("missing.py"))
+        self.assertIsNone(count.lines("docs.v1"))
 
     def test_the_counter_skips_symlinks_and_counts_newlines_only(self):
         import shutil

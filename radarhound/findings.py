@@ -250,6 +250,7 @@ def base_line_counter(repo, base_sha):
     from . import gitutil
 
     cache = {}
+    texts = {}
 
     def count(path):
         if not base_sha or not path:
@@ -269,10 +270,19 @@ def base_line_counter(repo, base_sha):
                     # or Unicode separators inside a line.
                     cache[path] = text.count("\n") + (
                         1 if text and not text.endswith("\n") else 0)
+                    texts[path] = {line.strip() for line in text.split("\n")
+                                   if line.strip()}
             except Exception:
                 cache[path] = None
         return cache[path]
 
+    def lines(path):
+        """The stripped lines of ``path`` at the base, or None (#116)."""
+        if count(path) is None:
+            return None
+        return texts.get(path)
+
+    count.lines = lines
     return count
 
 
@@ -315,6 +325,18 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
                 new_files.add(str(item.path))
     added_by_file = {}
     corrected = 0
+    removed_by_file = {}
+
+    def _removed_elsewhere(path):
+        """Lines the change removed from files other than ``path``."""
+        if not removed_by_file:
+            for other, text in texts.items():
+                removed_by_file[str(other)] = _diff_line_texts(text, "-")
+        out = set()
+        for other, removed in removed_by_file.items():
+            if other != path:
+                out |= removed
+        return out
 
     def _cited(finding, path):
         """The cited line numbers, or None when they cannot be read."""
@@ -362,6 +384,13 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
                 continue
         if path in new_files:
             why = "the file is new in this change"
+        elif cited is not None and _absent_from_base(
+                finding, path, cited, added, base_lines,
+                _removed_elsewhere(path)):
+            # #116: the code the finding cites was not in the file before
+            # the change, whatever the diff's shape (a rewrite, a move, a
+            # mix of new and context lines): it cannot be older code.
+            why = "the code it cites is not in this file before the change"
         else:
             if cited is None or not all(number in added for number in cited):
                 continue
@@ -386,6 +415,37 @@ def correct_origins(findings, scope, diff_text_by_file, base_lines=None):
         finding["origin_corrected"] = why
         corrected += 1
     return corrected
+
+
+def _absent_from_base(finding, path, cited, added, base_lines,
+                     removed_elsewhere=frozenset()):
+    """Whether the code a finding cites is new: most cited lines are
+    added, none of the telling ones (12 characters or more) is a line of
+    the file before the change, and most were not removed from another
+    file (``removed_elsewhere``) (#116). The verifier's ``base_cause``
+    still wins (#96). Needs ``base_lines.lines``; False without it."""
+    lines_of = getattr(base_lines, "lines", None)
+    if lines_of is None:
+        return False
+    base = _norm_path(finding.get("base_cause"))
+    if base and base != "none":
+        return False
+    numbers = list(cited)
+    new = [added[n].strip() for n in numbers if n in added]
+    if not new or len(new) * 2 <= len(numbers):
+        return False
+    telling = [text for text in new if len(text) >= 12]
+    if not telling:
+        return False
+    before = lines_of(path)
+    if before is None:
+        return False
+    if any(text in before for text in telling):
+        return False
+    # Code moved here from another file of the change is old code (#158
+    # review): most of its telling lines were removed elsewhere.
+    moved_in = sum(1 for text in telling if text in removed_elsewhere)
+    return moved_in * 2 <= len(telling)
 
 
 def capped_severity(finding):
@@ -636,8 +696,9 @@ def flag_bad_citations(findings, snapshot_dir):
     file in the reviewed tree, as ``"path:N (the file has M lines)"``
     (#59). The trigger is not read: its scenarios are often made up. A
     path that is not a regular file inside the tree (``..``, a symlink, a
-    URL) is left alone, and so is a bare file name unless it is the
-    finding's own file. Returns the number of findings flagged."""
+    URL) is left alone. A bare file name is the finding's own file, or
+    the one file of that name in the tree (#150); a name two files share
+    is left alone. Returns the number of findings flagged."""
     counts = {}
     try:
         root = os.path.realpath(str(snapshot_dir))
@@ -661,6 +722,29 @@ def flag_bad_citations(findings, snapshot_dir):
             except (OSError, ValueError):
                 counts[path] = None
         return counts[path]
+
+    by_name = {}
+    walked = []
+
+    def resolve_bare(name, own_file):
+        """A bare ``name``: the finding's own file, else the only file of
+        that name in the tree, else None (#150)."""
+        if name == own_file.rsplit("/", 1)[-1]:
+            return own_file
+        if not walked:
+            walked.append(True)
+            for top, dirs, names in os.walk(root):
+                dirs[:] = [x for x in dirs if x != ".git"
+                           and not os.path.islink(os.path.join(top, x))]
+                rel = os.path.relpath(top, root).replace(os.sep, "/")
+                for entry in names:
+                    # A symlink is not a second file of that name.
+                    if os.path.islink(os.path.join(top, entry)):
+                        continue
+                    by_name.setdefault(entry, []).append(
+                        entry if rel == "." else "%s/%s" % (rel, entry))
+        found = by_name.get(name) or []
+        return found[0] if len(found) == 1 else None
 
     flagged = 0
     for finding in findings or []:
@@ -688,11 +772,9 @@ def flag_bad_citations(findings, snapshot_dir):
             for match in _CITE_RE.finditer(text):
                 path = _cite_path(match.group(1))
                 if "/" not in path:
-                    # A bare name means the finding's own file or is
-                    # ambiguous; the root file of that name is a guess.
-                    if path != file_path.rsplit("/", 1)[-1]:
+                    path = resolve_bare(path, file_path)
+                    if path is None:
                         continue
-                    path = file_path
                 cites.append((path, int(match.group(2))))
                 if match.group(3):
                     cites.append((path, int(match.group(3))))
@@ -707,13 +789,14 @@ def flag_bad_citations(findings, snapshot_dir):
         if bad:
             finding["bad_cites"] = bad
             flagged += 1
-            _drop_bad_evidence(finding, file_path, line_count)
+            _drop_bad_evidence(finding, file_path, line_count,
+                               resolve_bare)
         else:
             finding.pop("bad_cites", None)
     return flagged
 
 
-def _drop_bad_evidence(finding, file_path, line_count):
+def _drop_bad_evidence(finding, file_path, line_count, resolve_bare):
     """Act on cites past the end of their file (#105): an Evidence entry
     that cites one is removed (listed in ``evidence_dropped``), and a
     finding whose own location is one becomes UNSURE. The warning line
@@ -731,9 +814,9 @@ def _drop_bad_evidence(finding, file_path, line_count):
             for match in _CITE_RE.finditer(str(item)):
                 path = _cite_path(match.group(1))
                 if "/" not in path:
-                    if path != file_path.rsplit("/", 1)[-1]:
+                    path = resolve_bare(path, file_path)
+                    if path is None:
                         continue
-                    path = file_path
                 numbers = [int(match.group(2))]
                 if match.group(3):
                     numbers.append(int(match.group(3)))

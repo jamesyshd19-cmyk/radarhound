@@ -1,0 +1,154 @@
+"""#161: --head <remote>/<branch> is fetched; an empty head is refused."""
+
+import io
+import shutil
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+
+from radarhound import review as review_mod
+from tests.test_fetch_scope_timing import _commit, _git, _make_repo
+
+
+class FetchHeadTest(unittest.TestCase):
+    def setUp(self):
+        # upstream: the hosting remote; clone: the review clone, fetched
+        # once; a branch is pushed to upstream after that fetch.
+        self.upstream = _make_repo()
+        self.addCleanup(shutil.rmtree, str(self.upstream), True)
+        self.clone = Path(str(self.upstream) + "-clone")
+        _git(self.upstream.parent, "clone", "-q", str(self.upstream),
+             str(self.clone))
+        self.addCleanup(shutil.rmtree, str(self.clone), True)
+        _git(self.clone, "config", "user.name", "RH Test")
+        _git(self.clone, "config", "user.email", "rh-test@example.com")
+        _git(self.upstream, "checkout", "-q", "-b", "feature")
+        self.head_sha = _commit(self.upstream, "b.txt", "b\n")
+        _git(self.upstream, "checkout", "-q", "main")
+
+    def _rev(self, ref):
+        return _git(self.clone, "rev-parse", "--verify", "-q", ref).strip()
+
+    def test_a_remote_head_is_fetched(self):
+        with self.assertRaises(AssertionError):
+            self._rev("origin/feature")
+        self.assertTrue(
+            review_mod._ensure_head_fresh(self.clone, "origin/feature"))
+        self.assertEqual(self._rev("origin/feature"), self.head_sha)
+
+    def test_a_stale_remote_head_is_brought_up_to_date(self):
+        review_mod._ensure_head_fresh(self.clone, "origin/feature")
+        _git(self.upstream, "checkout", "-q", "feature")
+        newer = _commit(self.upstream, "c.txt", "c\n")
+        _git(self.upstream, "checkout", "-q", "main")
+        review_mod._ensure_head_fresh(self.clone, "origin/feature")
+        self.assertEqual(self._rev("origin/feature"), newer)
+
+    def test_local_refs_and_unknown_remotes_are_not_fetched(self):
+        for head in (None, "HEAD", "main", "nowhere/feature",
+                     self._rev("HEAD")):
+            self.assertFalse(review_mod._ensure_head_fresh(self.clone, head))
+        with self.assertRaises(AssertionError):
+            self._rev("origin/feature")
+
+    def test_a_missing_remote_branch_exits_2(self):
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            review_mod._ensure_head_fresh(self.clone, "origin/no-such")
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("could not fetch origin/no-such", err.getvalue())
+
+    def test_a_head_with_nothing_beyond_the_base_is_refused(self):
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            review_mod._refuse_empty_head(self.clone, "origin/main",
+                                          "origin/main")
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("has no commits that are not in origin/main",
+                      err.getvalue())
+        review_mod._ensure_head_fresh(self.clone, "origin/feature")
+        review_mod._refuse_empty_head(self.clone, "origin/main",
+                                      "origin/feature")
+        review_mod._refuse_empty_head(self.clone, "origin/main", None)
+
+    def test_run_review_fetches_the_head_before_it_reads_it(self):
+        calls = []
+        real = review_mod._ensure_head_fresh
+        self.addCleanup(setattr, review_mod, "_ensure_head_fresh", real)
+
+        def spy(root, head):
+            calls.append(head)
+            return real(root, head)
+        review_mod._ensure_head_fresh = spy
+        try:
+            review_mod.run_review(repo=self.clone, base="origin/main",
+                                  head="origin/feature", dry_run=True)
+        except SystemExit:
+            pass
+        self.assertEqual(calls, ["origin/feature"])
+        self.assertEqual(self._rev("origin/feature"), self.head_sha)
+
+    def test_run_review_refuses_a_pushed_head_equal_to_the_base(self):
+        # A branch pushed with no commits of its own: the fetched head is
+        # the base, and the review says so instead of a clean report.
+        _git(self.upstream, "branch", "-q", "empty", "main")
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            review_mod.run_review(repo=self.clone, base="origin/main",
+                                  head="origin/empty", dry_run=True)
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("origin/empty has no commits", err.getvalue())
+
+    def test_a_local_head_equal_to_the_base_is_still_reviewed(self):
+        review_mod._ensure_head_fresh(self.clone, "main")
+        review_mod.run_review(repo=self.clone, base="main", head="HEAD",
+                              dry_run=True)
+
+    def test_option_like_branch_names_are_never_fetched(self):
+        # #167 review: "--upload-pack=..." must not reach git as an option.
+        marker = Path(str(self.clone) + "-pwned")
+        self.addCleanup(lambda: marker.exists() and marker.unlink())
+        evil = "--upload-pack=touch " + marker.as_posix()
+        for call in (
+                lambda: review_mod._ensure_head_fresh(
+                    self.clone, "origin/" + evil),
+                lambda: review_mod._ensure_base_fresh(
+                    self.clone, "origin/" + evil, False)):
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                call()
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn("does not name a branch git can fetch",
+                          err.getvalue())
+        self.assertFalse(marker.exists())
+        self.assertIsNone(review_mod._fetch_args(self.clone, "-x", "main"))
+        self.assertEqual(
+            review_mod._fetch_args(self.clone, "origin", "feature"),
+            ["fetch", "-q", "--", "origin",
+             "+refs/heads/feature:refs/remotes/origin/feature"])
+
+    def test_a_narrow_refspec_clone_still_gets_the_tracking_ref(self):
+        _git(self.clone, "config", "remote.origin.fetch",
+             "+refs/heads/main:refs/remotes/origin/main")
+        review_mod._ensure_head_fresh(self.clone, "origin/feature")
+        self.assertEqual(self._rev("origin/feature"), self.head_sha)
+
+    def test_no_fetch_leaves_a_remote_head_alone(self):
+        calls = []
+        real = review_mod._ensure_head_fresh
+        self.addCleanup(setattr, review_mod, "_ensure_head_fresh", real)
+        review_mod._ensure_head_fresh = (
+            lambda root, head: calls.append(head) or real(root, head))
+        try:
+            review_mod.run_review(repo=self.clone, base="origin/main",
+                                  head="origin/main", dry_run=True,
+                                  no_fetch=True)
+        except SystemExit:
+            pass
+        self.assertEqual(calls, [])
+        with self.assertRaises(AssertionError):
+            self._rev("origin/feature")
+
+
+if __name__ == "__main__":
+    unittest.main()

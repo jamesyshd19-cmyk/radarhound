@@ -11,6 +11,52 @@ change behaviour.
 - Use the arrow keys to choose an agent in `rh setup` on supported terminals.
   The numbered prompt is still available when arrow-key input is unavailable.
 
+## [0.1.12] - 2026-12-07
+
+### Fixed
+
+- `rh review --head <remote>/<branch>` read the local copy of that branch
+  without fetching it, so a review run right after a push could check an
+  old head, or none, and report a clean, empty review. The head is now
+  fetched like the base, and a fetched head with no commits beyond the
+  base stops with exit 2 and says so (#161).
+- A `--base`, `--head` or `target_branch` whose branch part began with
+  `-` reached `git fetch` as an option, and `--upload-pack=...` could run
+  a command. Every fetch now passes the branch as a full refspec after
+  `--` and refuses a name git does not accept as a branch. The fetched
+  branch's remote-tracking ref is now updated even when the clone's fetch
+  refspec leaves that branch out (#161).
+
+## [0.1.11] - 2026-12-07
+
+### Fixed
+
+- A changed document read as prose was left out of the review without a
+  word, even one listing hundreds of repository paths. The `Reason:` line
+  now names the prose documents it did not review, and a new report
+  section lists paths cited on a changed document's added lines that do
+  not exist at head, for every document, without a model call (#148).
+- A profile failure in `rh init` could show the home folder in an
+  error's path; it is now written `~`, however the path is spelled. A
+  slash refresh whose `slash.json` names no folder no longer installs into
+  the current directory; it says to run `rh slash install` (#146).
+- A `file:line` written with a bare file name (`other.py:442`) was not
+  checked unless it was the finding's own file, so a line past the end
+  of another file went unflagged. A bare name is now the one file of
+  that name in the tree; a name two files share is still left alone
+  (#150).
+- `rh init`'s "cannot snapshot" and "cannot write project.md" messages
+  write the home folder as `~` too (#154).
+- A finding whose only bad citation was in Evidence, already removed,
+  still said "Check the citation: ... Removed from Evidence", which made
+  a correct finding look doubtful. The note now appears only for a
+  citation the reader can still see: in the body, the reason, or the
+  finding's own location (#155).
+- A finding on code the change added was filed as pre-existing when the
+  diff rewrote or moved that code, so its own defect sat in the
+  pre-existing section. A finding whose cited code is not in the file
+  before the change is now marked as introduced (#116).
+
 ## [0.1.10] - 2026-12-06
 
 ### Fixed
@@ -442,6 +488,8 @@ change behaviour.
 
 - First public release, on PyPI.
 
+[0.1.12]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.11...v0.1.12
+[0.1.11]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/mohammedsaif1990/radarhound/compare/v0.1.7...v0.1.8

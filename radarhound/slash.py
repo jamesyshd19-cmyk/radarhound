@@ -363,7 +363,15 @@ def refresh(root):
     if not marker.exists():
         return {"written": [], "skipped": [], "refreshed": False}
     data = json.loads(marker.read_text(encoding="utf-8"))
-    if is_user_dir(data["dir"]):
+    if not isinstance(data, dict):
+        data = {}
+    stored = data.get("dir")
+    if not isinstance(stored, str) or not stored.strip():
+        # #146: a blank folder would install into the current directory.
+        raise ValueError(
+            "%s names no folder; run rh slash install to reinstall the "
+            "commands" % marker)
+    if is_user_dir(stored):
         # Written before #87: user-level commands are not refreshed from
         # one project, which would pin them to it again. They still run
         # in this project, so say how to fix them.
@@ -377,7 +385,9 @@ def refresh(root):
         return {"written": [], "skipped": [], "refreshed": False}
     # The package that runs now, not a stored path: a refresh after
     # switching to the installed release drops the source checkout.
-    summary = install(root, data["dir"], prefix=data.get("prefix", "rh"),
-                      warn=False)
+    prefix = data.get("prefix")
+    if not isinstance(prefix, str) or not prefix.strip():
+        prefix = "rh"
+    summary = install(root, stored, prefix=prefix, warn=False)
     summary["refreshed"] = True
     return summary

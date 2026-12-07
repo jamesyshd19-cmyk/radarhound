@@ -11,6 +11,7 @@ grouped Critical/Major/Minor, then "Still open",
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 SEVERITY_ORDER = ("Critical", "Major", "Minor")
@@ -112,29 +113,59 @@ def carried_note(finding):
     return "; ".join(parts)
 
 
+def _cite_in_text(path, number, text):
+    """Whether ``text`` cites line ``number`` of ``path``: the path or a
+    tail of it (down to the bare name, never a same-named file in another
+    folder), then ``:number``, or a range that starts or ends there."""
+    parts = path.split("/")
+    tails = "|".join(re.escape("/".join(parts[i:]))
+                     for i in range(len(parts)))
+    pattern = (r"(?<![\w.\\/-])(?:%s):(?:0*%s(?:-\d+)?|\d+-0*%s)(?!\d)"
+               % (tails, re.escape(number), re.escape(number)))
+    return re.search(pattern, text.replace("\\", "/")) is not None
+
+
 def bad_cites_line(finding):
     """The warning for cited lines past the end of their file (#59), or
     None."""
     bad = finding.get("bad_cites") if isinstance(finding, dict) else None
     if not isinstance(bad, list) or not bad:
         return None
+    # #155: a bad cite that was only in Evidence, and is removed from it,
+    # no longer reaches the reader; saying so only casts doubt on a
+    # finding that may be right. Warn about the ones still in view: the
+    # body, the reason, or the finding's own location.
+    visible = " ".join(_one_line(finding.get(key) or "")
+                       for key in ("body", "why_call"))
+    own = set()
+    for key in ("line_start", "line_end"):
+        try:
+            own.add(int(finding.get(key) or 0))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    own_file = str(finding.get("file") or "").replace("\\", "/")
     shown = []
     for item in bad:
         cite, sep, rest = _one_line(item).rpartition(" (the file has ")
         if not sep:
             cite, rest = _one_line(item), ""
+        path, _colon, number = cite.rpartition(":")
+        if number.isdigit():
+            number = number.lstrip("0") or "0"
+        in_view = (
+            (path and number.isdigit()
+             and _cite_in_text(path, number, visible))
+            or (path == own_file and number.isdigit()
+                and int(number) in own))
+        if not in_view:
+            continue
         shown.append("`%s`%s" % (cite.replace("`", ""),
                                  sep + rest if sep else ""))
-    dropped = finding.get("evidence_dropped")
-    removed = ""
-    if isinstance(dropped, list) and dropped:
-        names = ", ".join("`%s`" % _one_line(item).replace("`", "")
-                          for item in dropped)
-        removed = (" Removed from Evidence: %s." % names)
+    if not shown:
+        return None
     return ("Check the citation: %s %s past the end of the file, so the "
-            "line it means is elsewhere.%s" % (
-                ", ".join(shown), "is" if len(bad) == 1 else "are",
-                removed))
+            "line it means is elsewhere." % (
+                ", ".join(shown), "is" if len(shown) == 1 else "are"))
 
 
 def _verdict_label(finding):
@@ -1400,6 +1431,27 @@ def render_markdown(payload, chunks, scope):
     else:
         lines.append("(none)")
     lines.append("")
+    _missing_refs = [entry for entry in (payload.get("doc_missing_refs") or [])
+                     if isinstance(entry, dict)]
+    if _missing_refs:
+        # #148: model-free; shown only when a changed doc cites a path
+        # that is not in the head commit.
+        lines.append("## Paths cited in changed docs that do not exist")
+        lines.append("")
+        for entry in _missing_refs:
+            lines.append("- %s:%s cites `%s`" % (
+                _one_line(entry.get("doc", "")),
+                _one_line(entry.get("line", "")),
+                _one_line(entry.get("ref", "")).replace("`", "'")))
+        try:
+            _missing_more = (int(payload.get("doc_missing_refs_total") or 0)
+                             - len(_missing_refs))
+        except (TypeError, ValueError):
+            _missing_more = 0
+        if _missing_more > 0:
+            # #151 review: say the list stops, and how much is left out.
+            lines.append("- ... and %d more not shown" % _missing_more)
+        lines.append("")
     lines.append("## Tracked in the backlog")
     lines.append("")
     _tracked = list(payload.get("tracked") or [])

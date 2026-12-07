@@ -478,9 +478,16 @@ def _split_answer(answer):
     return text_full.strip(), None, False
 
 
+def _mask_home(text):
+    """The user's home folder as ``~`` (#146); see engines.mask_home."""
+    from .engines import mask_home
+
+    return mask_home(text)
+
+
 def _mask_profile_tail_line(line):
     try:
-        text = str(line or "")
+        text = _mask_home(str(line or ""))
     except Exception:
         return ""
     text = re.sub(r"(?i)(token|key|secret|password)=([^\s]*)",
@@ -574,7 +581,7 @@ def profile(root, scan_result, cfg, engine):
                 except Exception:
                     _first = str(_snap_exc)
                 return "", {}, "profile: skipped (cannot snapshot: %s)" % (
-                    _first[:200],)
+                    _mask_home(_first)[:200],)
             return "", {}, ("profile: skipped (no commit yet; commit once, "
                             "then rh init --refresh)")
         try:
@@ -582,7 +589,7 @@ def profile(root, scan_result, cfg, engine):
         except Exception:
             _first = str(_snap_exc)
         return "", {}, "profile: skipped (cannot snapshot: %s)" % (
-            _first[:200],)
+            _mask_home(_first)[:200],)
     try:
         try:
             result = engine.run(task, str(snap), "readonly", None, None,
@@ -640,7 +647,8 @@ def profile(root, scan_result, cfg, engine):
                     seconds = 0.0
                 _record_profile_call(rc, seconds, len(str(text_raw)),
                                      getattr(result, "usage", None))
-                return "", suggestions, "profile: cannot write project.md (%s)" % exc
+                return "", suggestions, "profile: cannot write project.md (%s)" % (
+                    _mask_home(str(exc)),)
         try:
             seconds = float(getattr(result, "seconds", 0.0) or 0.0)
         except (TypeError, ValueError):

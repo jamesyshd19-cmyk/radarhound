@@ -471,9 +471,13 @@ class ProfileB9aTest(unittest.TestCase):
         engine = FakeEngine(responses={"*": PROFILE_ANSWER})
         real_write_text = Path.write_text
 
+        home = str(Path.home())
+
         def _write_text(self, data="", *args, **kwargs):
             if str(self).endswith("project.md"):
-                raise OSError("disk full")
+                # A real OSError: str() repr-quotes the file name, which
+                # doubles each backslash on Windows.
+                raise OSError(28, "disk full", home + chr(92) + "x")
             return real_write_text(self, data, *args, **kwargs)
 
         with mock.patch.object(Path, "write_text", _write_text):
@@ -481,6 +485,9 @@ class ProfileB9aTest(unittest.TestCase):
                 repo, {"stack": []}, cfg, engine)
         self.assertTrue(
             error.startswith("profile: cannot write project.md"))
+        # #154: the home folder is written as ~.
+        self.assertIn("disk full: '~", error)
+        self.assertNotIn(home, error)
         lines = (repo / ".radarhound" / "calls.jsonl").read_text(
             encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 1)
@@ -1604,6 +1611,26 @@ class ProfileSnapshotFix6Test(unittest.TestCase):
             error.startswith("profile: skipped (cannot snapshot:"))
         self.assertFalse(stub.called)
 
+    def test_profile_snapshot_failure_masks_the_home_folder(self):
+        # #154 review: both "cannot snapshot" branches mask the home folder.
+        from radarhound import discover as discover_mod
+        from radarhound import snapshot as snapshot_mod
+
+        repo = _make_repo()
+        self.addCleanup(shutil.rmtree, str(repo), True)
+        home = str(Path.home())
+        failure = OSError(13, "Access is denied", home + chr(92) + "snap")
+        cfg = config_mod.default_config()
+        with mock.patch.object(snapshot_mod.Snapshot, "__enter__",
+                               side_effect=failure):
+            _text, _sugg, error = discover_mod.profile(
+                repo, {"stack": []}, cfg, FakeEngine(
+                    responses={"*": PROFILE_ANSWER}))
+        self.assertTrue(
+            error.startswith("profile: skipped (cannot snapshot:"), error)
+        self.assertNotIn(home, error)
+        self.assertIn("~", error)
+
 
 def _fix6_answers():
     answer_a = "\n".join([
@@ -1891,6 +1918,37 @@ class ProfileErrorTailFix6Test(unittest.TestCase):
             repo, {"stack": []}, cfg, engine)
         self.assertEqual(error, "profile: engine failed (exit 1); run rh "
                                 "canary claude, then rh init --refresh")
+
+    def test_home_folder_is_masked_in_any_spelling(self):
+        # #146: an error that names the engine binary under the home
+        # folder showed the full path.
+        from pathlib import Path as _P
+        from radarhound import discover as discover_mod
+
+        home = str(_P.home())
+        for spelled in (home, home.replace("\\", "/"),
+                        home.replace("\\", "\\\\"), home.upper()):
+            text = discover_mod._mask_profile_tail_line(
+                "cannot run %s/bin/tool x" % spelled)
+            self.assertNotIn(spelled, text)
+            self.assertIn("~", text)
+
+    def test_a_sibling_folder_is_not_masked(self):
+        # #152 review: home C:\Users\me turned C:\Users\meg\x into ~g\x.
+        from pathlib import Path as _P
+        from radarhound import engines as engines_mod
+
+        back = chr(92)
+        home = back.join(["C:", "Users", "me"])
+        with mock.patch.object(_P, "home", return_value=_P(home)):
+            self.assertEqual(engines_mod.mask_home(home + back + "x"),
+                             "~" + back + "x")
+            sibling = back.join(["C:", "Users", "meg", "x"])
+            self.assertEqual(engines_mod.mask_home(sibling), sibling)
+            doubled = (back * 2).join(["C:", "Users", "me", "x"])
+            self.assertEqual(engines_mod.mask_home(doubled), "~" + back * 2 + "x")
+            # The shared scrub for engine failures masks it too.
+            self.assertNotIn("Users", engines_mod._scrub(doubled))
 
     def test_timeout_raise_and_call_log_error(self):
         # #138: "timed out" and "could not run", like the review calls,

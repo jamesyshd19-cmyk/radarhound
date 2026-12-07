@@ -1,0 +1,149 @@
+"""Paths cited in changed docs that do not exist at head (#148).
+
+Model-free: every changed document, prose or decision, is read for
+repository paths on the lines this change adds, and each path is looked up
+in the head commit's tree. A path that is not there is listed in the
+report, so a doc that names hundreds of files is not passed over silently.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+# A path with at least one "/" and a file extension, optionally with
+# ":line" or ":start-end". Not preceded by a word character, "/", ".", ":"
+# or "-", so URLs ("https://host/a.py") and absolute paths ("/usr/x.py")
+# are skipped.
+_PATH_RE = re.compile(
+    r"(?<![\w/.:-])((?:[\w.-]+/)+[\w.-]*\.[A-Za-z0-9]{1,8})"
+    r"(?::\d+(?:-\d+)?)?(?![\w/])")
+_GLOB_CHARS = set("*?[]{}<>$")
+# A first segment like "example.com" or "www.host": a domain, not a folder.
+_DOMAIN_RE = re.compile(r"^(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*"
+                        r"\.[A-Za-z]{2,}$")
+_NUMBERS_RE = re.compile(r"^[\d./]+$")
+MAX_PER_REVIEW = 50
+
+
+def head_tree(root, head_sha):
+    """Every file path at ``head_sha`` and every folder above one."""
+    from . import gitutil as gitutil_mod
+
+    # -z: names with non-ASCII characters come out as they are, not
+    # C-quoted (#151 review).
+    out = gitutil_mod.run(
+        ["ls-tree", "-r", "-z", "--name-only", head_sha], cwd=str(root))
+    files = set()
+    folders = set()
+    for path in out.split("\0"):
+        if not path:
+            continue
+        files.add(path)
+        parts = path.split("/")
+        for end in range(1, len(parts)):
+            folders.add("/".join(parts[:end]))
+    return files, folders
+
+
+def cited_paths(text):
+    """``[path, ...]`` cited in ``text``, in order, each once."""
+    seen = []
+    for match in _PATH_RE.finditer(str(text or "")):
+        path = match.group(1).rstrip(".")
+        if path.startswith("./"):
+            path = path[2:]
+        if not path or set(path) & _GLOB_CHARS or path in seen:
+            continue
+        first = path.split("/", 1)[0]
+        if _DOMAIN_RE.match(first) or _NUMBERS_RE.match(path):
+            # example.com/a.md, github.com/u/r.git, 1/2.5
+            continue
+        seen.append(path)
+    return seen
+
+
+def missing_refs(added_by_doc, files, folders, limit=MAX_PER_REVIEW,
+                 ignored=None):
+    """``([{"doc", "line", "ref"}], total)`` for cited paths not in the
+    head tree: the first ``limit`` entries and how many there were in all.
+
+    ``added_by_doc`` maps a doc path to ``{line number: added text}``. A
+    path is resolved from the repository root and from the doc's own
+    folder; it exists when either names a file or a folder at head.
+    ``ignored(paths)`` returns the ones git ignores (runtime or generated
+    files a doc may rightly name); those are not listed.
+    """
+    pending = []
+    for doc in sorted(added_by_doc):
+        doc_dir = doc.rsplit("/", 1)[0] if "/" in doc else ""
+        for line_no in sorted(added_by_doc[doc]):
+            for ref in cited_paths(added_by_doc[doc][line_no]):
+                candidates = [ref]
+                if doc_dir:
+                    candidates.append(_join(doc_dir, ref))
+                if any(c in files or c in folders for c in candidates):
+                    continue
+                pending.append(({"doc": doc, "line": line_no, "ref": ref},
+                                candidates))
+    if pending and ignored is not None:
+        skip = set(ignored(sorted({c for _e, cands in pending
+                                   for c in cands})))
+        pending = [(entry, cands) for entry, cands in pending
+                   if not any(c in skip for c in cands)]
+    entries = [entry for entry, _cands in pending]
+    return entries[:limit], len(entries)
+
+
+def _join(folder, ref):
+    parts = folder.split("/")
+    for piece in ref.split("/"):
+        if piece == "..":
+            if parts:
+                parts.pop()
+        elif piece and piece != ".":
+            parts.append(piece)
+    return "/".join(parts)
+
+
+def git_ignored(root):
+    """A function returning the paths git ignores in ``root``."""
+
+    def ignored(paths):
+        if not paths:
+            return []
+        try:
+            done = subprocess.run(
+                ["git", "check-ignore", "--no-index", "--stdin", "-z"],
+                cwd=str(root), input="\0".join(paths) + "\0",
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        # Exit 1 means none is ignored; anything else but 0 is an error.
+        if done.returncode not in (0, 1):
+            return []
+        return [p for p in done.stdout.split("\0") if p]
+
+    return ignored
+
+
+def find(root, head_sha, doc_paths, diff_text_by_file):
+    """``(entries, total)`` of missing cited paths for the changed
+    ``doc_paths``. Never raises: a failure returns ``([], 0)``."""
+    from . import findings as findings_mod
+
+    try:
+        added_by_doc = {}
+        for path in doc_paths:
+            added = findings_mod._added_line_map(
+                diff_text_by_file.get(path) or "")
+            if added:
+                added_by_doc[path] = added
+        if not added_by_doc:
+            return [], 0
+        files, folders = head_tree(root, head_sha)
+        return missing_refs(added_by_doc, files, folders,
+                            ignored=git_ignored(root))
+    except Exception:
+        return [], 0
