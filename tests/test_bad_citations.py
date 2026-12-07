@@ -247,6 +247,24 @@ class RenderTest(unittest.TestCase):
                   "is elsewhere.")
         self.assertNotIn("lib.py", line)
 
+    def test_a_range_in_the_body_counts_either_end(self):
+        for body in ("See src/lib.py:2-769.", "See lib.py:769-800.",
+                     "See src\\lib.py:769."):
+            self.assertIn("`src/lib.py:769`", output_mod.bad_cites_line(
+                _finding(bad_cites=self.BAD, body=body)), body)
+
+    def test_a_same_named_file_elsewhere_is_not_the_cite(self):
+        for body in ("See tests/lib.py:769.", "See lib.py:7690.",
+                     "See mylib.py:769."):
+            self.assertIsNone(output_mod.bad_cites_line(
+                _finding(bad_cites=self.BAD, body=body)), body)
+
+    def test_an_unreadable_line_number_keeps_the_other(self):
+        line = output_mod.bad_cites_line(_finding(
+            file="src/lib.py", line_start=float("inf"), line_end=769,
+            bad_cites=self.BAD))
+        self.assertIn("`src/lib.py:769`", line)
+
 
 if __name__ == "__main__":
     unittest.main()

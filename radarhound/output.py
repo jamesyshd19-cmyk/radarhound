@@ -113,6 +113,18 @@ def carried_note(finding):
     return "; ".join(parts)
 
 
+def _cite_in_text(path, number, text):
+    """Whether ``text`` cites line ``number`` of ``path``: the path or a
+    tail of it (down to the bare name, never a same-named file in another
+    folder), then ``:number``, or a range that starts or ends there."""
+    parts = path.split("/")
+    tails = "|".join(re.escape("/".join(parts[i:]))
+                     for i in range(len(parts)))
+    pattern = (r"(?<![\w.\\/-])(?:%s):(?:0*%s(?:-\d+)?|\d+-0*%s)(?!\d)"
+               % (tails, re.escape(number), re.escape(number)))
+    return re.search(pattern, text.replace("\\", "/")) is not None
+
+
 def bad_cites_line(finding):
     """The warning for cited lines past the end of their file (#59), or
     None."""
@@ -125,10 +137,12 @@ def bad_cites_line(finding):
     # body, the reason, or the finding's own location.
     visible = " ".join(_one_line(finding.get(key) or "")
                        for key in ("body", "why_call"))
-    try:
-        own = {int(finding.get(key) or 0) for key in ("line_start", "line_end")}
-    except (TypeError, ValueError):
-        own = set()
+    own = set()
+    for key in ("line_start", "line_end"):
+        try:
+            own.add(int(finding.get(key) or 0))
+        except (TypeError, ValueError, OverflowError):
+            pass
     own_file = str(finding.get("file") or "").replace("\\", "/")
     shown = []
     for item in bad:
@@ -136,11 +150,11 @@ def bad_cites_line(finding):
         if not sep:
             cite, rest = _one_line(item), ""
         path, _colon, number = cite.rpartition(":")
-        name = path.rsplit("/", 1)[-1]
+        if number.isdigit():
+            number = number.lstrip("0") or "0"
         in_view = (
-            (name and number and re.search(
-                r"(?<![\w.-])%s:%s(?!\d)" % (re.escape(name),
-                                             re.escape(number)), visible))
+            (path and number.isdigit()
+             and _cite_in_text(path, number, visible))
             or (path == own_file and number.isdigit()
                 and int(number) in own))
         if not in_view:
